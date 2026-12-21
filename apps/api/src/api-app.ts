@@ -161,8 +161,9 @@ class ApiError extends Error {
   }
 }
 
-interface ApiOptions {
+export interface ApiOptions {
   prisma?: PrismaClient;
+  fastify?: FastifyInstance;
 }
 
 interface AuthenticatedUser {
@@ -171,18 +172,20 @@ interface AuthenticatedUser {
   profile: DbProfile | null;
 }
 
+export const apiFastifyOptions = {
+  bodyLimit: 1024 * 1024,
+  logger: {
+    redact: {
+      paths: ["req.headers.authorization", "req.headers.cookie", "res.headers['set-cookie']"],
+      censor: "[REDACTED]",
+    },
+  },
+};
+
 export function createApiApp(options: ApiOptions = {}): FastifyInstance {
   const prisma = options.prisma ?? new PrismaClient();
   const ttlSeconds = parseTtl(process.env.TOKEN_TTL_SECONDS);
-  const app = Fastify({
-    bodyLimit: 1024 * 1024,
-    logger: {
-      redact: {
-        paths: ["req.headers.authorization", "req.headers.cookie", "res.headers['set-cookie']"],
-        censor: "[REDACTED]",
-      },
-    },
-  });
+  const app = options.fastify ?? Fastify(apiFastifyOptions);
   app.register(cookie);
   app.register(cors, {
     origin: getAllowedWebOrigins(),
