@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { apiFastifyOptions, createApiApp } from "./api-app.js";
 
-const app = createApiApp({ fastify: Fastify(apiFastifyOptions) });
+const fastify = Fastify(apiFastifyOptions);
+createApiApp({ fastify });
 const port = Number(process.env.PORT ?? 3000);
-await app.listen({ host: "0.0.0.0", port });
+fastify.listen({ port });
