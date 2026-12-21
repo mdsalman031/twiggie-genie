@@ -23,8 +23,8 @@ record counts, restaurant/dish relationships, and the six supported cities.
   single-use confirmation.
 - `/mcp` is an authenticated Streamable HTTP MCP server exposing eight
   commerce tools. Each request creates a fresh stateless MCP server so requests
-  work across serverless instances. Tools reuse the REST handlers and shared
-  domain rules.
+  work across serverless instances. Tools use native HTTP fetch to call the
+  authenticated REST handlers and shared domain rules.
 - `/api/chat` streams Gemini-backed assistant output and real MCP tool activity
   over SSE. A turn is limited to ten tool calls; placing an order requires an
   explicit confirmation in a later user turn, and over-budget orders require

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PrismaClient } from "@prisma/client";
-import { createApiApp, createMcpInjectionOptions } from "../src/api-app.js";
+import { createApiApp, createMcpFetchOptions } from "../src/api-app.js";
 
 test("health endpoint reports readiness without a database query", async () => {
   const prisma = new PrismaClient();
@@ -82,15 +82,15 @@ test("CORS preflight allows profile updates from the web app", async () => {
   }
 });
 
-test("MCP JSON dispatch sets content type for commerce mutations", () => {
-  const options = createMcpInjectionOptions(
+test("MCP HTTP dispatch sets content type for commerce mutations", () => {
+  const options = createMcpFetchOptions(
     "POST",
-    "/api/cart/items",
     { dish_id: "D0001", quantity: 2 },
     "test-token",
   );
   assert.equal(options.headers["content-type"], "application/json");
-  assert.equal(options.payload, JSON.stringify({ dish_id: "D0001", quantity: 2 }));
+  assert.equal(options.headers.authorization, "Bearer test-token");
+  assert.equal(options.body, JSON.stringify({ dish_id: "D0001", quantity: 2 }));
 });
 
 test("evaluation token endpoint rejects invalid diets before touching the database", async () => {

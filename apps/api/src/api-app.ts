@@ -39,7 +39,7 @@ import {
   type McpDispatchResult,
   type McpHttpMethod,
 } from "./mcp.js";
-import { AgentError, chatRequestSchema, runAgentTurn } from "./agent.js";
+import { AgentError, chatRequestSchema, resolveMcpBaseUrl, runAgentTurn } from "./agent.js";
 
 const SESSION_COOKIE = "twiggy_session";
 const dietSchema = z.enum(["veg", "jain", "eggetarian", "nonveg"]);
@@ -744,19 +744,59 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       const user = await requireUser(request, prisma);
       const token = presentedToken(request);
       if (!token) throw new ApiError(401, "UNAUTHORIZED", "A valid bearer token or session cookie is required.");
+      const commerceApiBase = new URL(resolveMcpBaseUrl());
+      commerceApiBase.pathname = "/";
+      commerceApiBase.search = "";
+      commerceApiBase.hash = "";
       const { server: mcpServer, transport } = await createMcpRequestServer(
         token,
         async (method: McpHttpMethod, url: string, payload: unknown, bearerToken: string): Promise<McpDispatchResult> => {
-          const injectionOptions = createMcpInjectionOptions(method, url, payload, bearerToken);
-          const result = await app.inject(injectionOptions);
-          const body: unknown = result.json();
+          const apiUrl = new URL(url, commerceApiBase);
+          let result: Response;
+          try {
+            result = await fetch(apiUrl, createMcpFetchOptions(method, payload, bearerToken));
+          } catch (error) {
+            request.log.error(
+              {
+                method,
+                path: apiUrl.pathname,
+                errorType: error instanceof Error ? error.name : "UnknownError",
+                errorMessage: error instanceof Error ? error.message : "A non-Error value was thrown.",
+              },
+              "MCP commerce API request failed",
+            );
+            return {
+              statusCode: 502,
+              body: { error: { code: "MCP_DISPATCH_FAILED", message: "Commerce service could not be reached." } },
+            };
+          }
+          let body: unknown;
+          try {
+            body = await result.json();
+          } catch (error) {
+            request.log.error(
+              {
+                method,
+                path: apiUrl.pathname,
+                statusCode: result.status,
+                contentType: result.headers.get("content-type"),
+                errorType: error instanceof Error ? error.name : "UnknownError",
+                errorMessage: error instanceof Error ? error.message : "A non-Error value was thrown.",
+              },
+              "MCP commerce API returned non-JSON content",
+            );
+            return {
+              statusCode: 502,
+              body: { error: { code: "INVALID_API_RESPONSE", message: "Commerce service returned an invalid response." } },
+            };
+          }
           if (body === null || typeof body !== "object" || Array.isArray(body)) {
             return {
-              statusCode: result.statusCode,
+              statusCode: result.status,
               body: { error: { code: "INVALID_API_RESPONSE", message: "Commerce API returned an invalid response." } },
             };
           }
-          return { statusCode: result.statusCode, body: body as Record<string, unknown> };
+          return { statusCode: result.status, body: body as Record<string, unknown> };
         },
       );
       preserveCorsHeadersForHijackedResponse(request, reply);
@@ -916,20 +956,18 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
   return app;
 }
 
-export function createMcpInjectionOptions(
+export function createMcpFetchOptions(
   method: McpHttpMethod,
-  url: string,
   payload: unknown,
   bearerToken: string,
 ) {
   return {
     method,
-    url,
     headers: {
       authorization: `Bearer ${bearerToken}`,
       ...(payload !== undefined ? { "content-type": "application/json" } : {}),
     },
-    ...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}),
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   };
 }
 
