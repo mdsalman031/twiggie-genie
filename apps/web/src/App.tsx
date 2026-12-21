@@ -458,12 +458,12 @@ function App() {
   }
 
   if (loading) {
-    return <main className="loading-screen" aria-live="polite">Loading Twiggy Genie…</main>;
+    return <main className="loading-screen" aria-live="polite"><div className="aura" aria-hidden="true"><i /><i /><i /><b /></div><span className="loading-text">Loading Twiggy Genie…</span></main>;
   }
 
   if (!user) {
     return (
-      <main className="auth-page">
+      <main className="auth-page"><div className="aura" aria-hidden="true"><i /><i /><i /><b /></div>
         <form className="auth-card" onSubmit={(event) => void submitAuth(event)}>
           <div className="brand-mark">tg</div>
           <p className="eyebrow">YOUR FOOD, YOUR WAY</p>
@@ -498,7 +498,7 @@ function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className="app-shell"><div className="aura" aria-hidden="true"><i /><i /><i /><b /></div>
       <header className="topbar">
         <a className="wordmark" href="/" aria-label="Twiggy Genie home">
           <span className="brand-mark">tg</span>
