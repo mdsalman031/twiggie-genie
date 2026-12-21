@@ -29,6 +29,19 @@ test("protected profile route rejects missing credentials in the standard error 
   }
 });
 
+test("MCP GET requests are rejected immediately instead of opening a long-lived stream", async () => {
+  const prisma = new PrismaClient();
+  const app = createApiApp({ prisma });
+  try {
+    const response = await app.inject({ method: "GET", url: "/mcp" });
+    assert.equal(response.statusCode, 405);
+    assert.equal(response.headers.allow, "POST, DELETE");
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+});
+
 test("CORS preflight allows profile updates from the web app", async () => {
   const previousOrigin = process.env.WEB_ORIGIN;
   const previousNodeEnv = process.env.NODE_ENV;

@@ -733,8 +733,12 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
     return reply;
   });
 
+  app.get("/mcp", async (_request, reply) =>
+    reply.header("allow", "POST, DELETE").code(405).send(),
+  );
+
   app.route({
-    method: ["GET", "POST", "DELETE"],
+    method: ["POST", "DELETE"],
     url: "/mcp",
     handler: async (request, reply) => {
       const user = await requireUser(request, prisma);

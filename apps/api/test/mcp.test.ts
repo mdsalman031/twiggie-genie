@@ -7,6 +7,12 @@ import { createMcpRequestServer } from "../src/mcp.js";
 
 test("stateless MCP requests work when every HTTP request uses a fresh server", async () => {
   const httpServer = createServer((request, response) => {
+    if (request.method === "GET") {
+      response.writeHead(405, { Allow: "POST, DELETE" });
+      response.end();
+      return;
+    }
+
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", async () => {
