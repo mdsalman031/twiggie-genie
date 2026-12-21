@@ -1,0 +1,42 @@
+{
+  "name": "twiggy-genie",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "verify:data": "node scripts/verify-organizer-data.mjs",
+    "db:generate": "prisma generate",
+    "db:validate": "prisma validate",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "seed": "npm run typecheck && npm run verify:data && tsx scripts/seed.ts && npm run verify:data",
+    "typecheck": "tsc --build && tsc --noEmit -p apps/web/tsconfig.json",
+    "start:api": "tsx apps/api/src/server.ts",
+    "dev:web": "npm run dev --workspace @twiggy-genie/web",
+    "build:web": "npm run build --workspace @twiggy-genie/web",
+    "test": "npm run verify:data && node --import tsx --test packages/core/test/*.test.ts apps/api/test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "prisma": "^6.19.3",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/cors": "^11.4.3",
+    "@fastify/rate-limit": "^11.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@prisma/client": "^6.19.3",
+    "@twiggy-genie/core": "0.1.0",
+    "argon2": "^0.45.3",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.10",
+    "zod": "^3.25.76"
+  }
+}

@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PrismaClient } from "@prisma/client";
+import { createApiApp, createMcpInjectionOptions } from "../src/server.js";
+
+test("health endpoint reports readiness without a database query", async () => {
+  const prisma = new PrismaClient();
+  const app = createApiApp({ prisma });
+  try {
+    const response = await app.inject({ method: "GET", url: "/healthz" });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), { ok: true });
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+});
+
+test("protected profile route rejects missing credentials in the standard error format", async () => {
+  const prisma = new PrismaClient();
+  const app = createApiApp({ prisma });
+  try {
+    const response = await app.inject({ method: "GET", url: "/api/profile" });
+    assert.equal(response.statusCode, 401);
+    assert.deepEqual(response.json().error.code, "UNAUTHORIZED");
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+});
+
+test("CORS preflight allows profile updates from the web app", async () => {
+  const previousOrigin = process.env.WEB_ORIGIN;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.WEB_ORIGIN = "https://app.example.test";
+  process.env.NODE_ENV = "development";
+  const prisma = new PrismaClient();
+  const app = createApiApp({ prisma });
+  try {
+    const response = await app.inject({
+      method: "OPTIONS",
+      url: "/api/profile",
+      headers: {
+        origin: "http://localhost:5173",
+        "access-control-request-method": "PATCH",
+        "access-control-request-headers": "authorization,content-type",
+      },
+    });
+    assert.equal(response.statusCode, 204);
+    assert.equal(response.headers["access-control-allow-origin"], "http://localhost:5173");
+    assert.match(response.headers["access-control-allow-methods"] ?? "", /PATCH/);
+    const configuredResponse = await app.inject({
+      method: "OPTIONS",
+      url: "/api/chat",
+      headers: {
+        origin: "https://app.example.test",
+        "access-control-request-method": "POST",
+      },
+    });
+    assert.equal(configuredResponse.statusCode, 204);
+    assert.equal(configuredResponse.headers["access-control-allow-origin"], "https://app.example.test");
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+    if (previousOrigin === undefined) delete process.env.WEB_ORIGIN;
+    else process.env.WEB_ORIGIN = previousOrigin;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
+
+test("MCP JSON dispatch sets content type for commerce mutations", () => {
+  const options = createMcpInjectionOptions(
+    "POST",
+    "/api/cart/items",
+    { dish_id: "D0001", quantity: 2 },
+    "test-token",
+  );
+  assert.equal(options.headers["content-type"], "application/json");
+  assert.equal(options.payload, JSON.stringify({ dish_id: "D0001", quantity: 2 }));
+});
+
+test("evaluation token endpoint rejects invalid diets before touching the database", async () => {
+  const prisma = new PrismaClient();
+  const app = createApiApp({ prisma });
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/eval/token",
+      payload: { diet: "strict_vegan" },
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().error.code, "INVALID_INPUT");
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+});

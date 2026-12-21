@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Prisma } from "@prisma/client";
+import { ApiError as GeminiApiError } from "@google/genai";
+import {
+  AgentError,
+  mapGeminiApiError,
+  normalizeToolCallArguments,
+  parseHistory,
+  resolveExplicitSearchCity,
+  retryGeminiRequest,
+  toGeminiContents,
+} from "../src/agent.js";
+
+test("malformed tool arguments are normalized before reuse in chat history", () => {
+  assert.deepEqual(normalizeToolCallArguments('{"city":'), {
+    arguments: "{}",
+    valid: false,
+  });
+  assert.deepEqual(normalizeToolCallArguments('{"city":"Hyderabad"}'), {
+    arguments: '{"city":"Hyderabad"}',
+    valid: true,
+  });
+});
+
+test("saved chat history normalizes malformed assistant tool arguments before replay", () => {
+  const history: Prisma.JsonArray = [
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "search_restaurants", arguments: '{"city":' },
+        },
+      ],
+    },
+  ];
+  const parsed = parseHistory(history);
+  const assistantMessage = parsed[0];
+  assert.ok(assistantMessage && assistantMessage.role === "assistant" && "tool_calls" in assistantMessage);
+  assert.equal(assistantMessage.content, "");
+  assert.equal(assistantMessage.tool_calls[0]?.function.arguments, "{}");
+});
+
+test("chat history maps assistant tool calls and results to Gemini function-call content", () => {
+  const contents = toGeminiContents([
+    { role: "user", content: "Find restaurants in Hyderabad." },
+    {
+      role: "assistant",
+      content: "",
+      gemini_parts: [
+        { text: "Searching restaurants.", thoughtSignature: "text-signature" },
+        {
+          functionCall: {
+            id: "call_1",
+            name: "search_restaurants",
+            args: { city: "Hyderabad" },
+          },
+          thoughtSignature: "signature-1",
+        },
+        {
+          functionCall: { id: "call_2", name: "view_cart", args: {} },
+          thoughtSignature: "signature-2",
+        },
+      ],
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: {
+            name: "search_restaurants",
+            arguments: '{"city":"Hyderabad"}',
+            thought_signature: "signature-1",
+          },
+        },
+        {
+          id: "call_2",
+          type: "function",
+          function: {
+            name: "view_cart",
+            arguments: "{}",
+            thought_signature: "signature-2",
+          },
+        },
+      ],
+    },
+    { role: "tool", tool_call_id: "call_1", content: '{"restaurants":[]}' },
+    { role: "tool", tool_call_id: "call_2", content: '{"cart":null}' },
+    { role: "assistant", content: "No restaurants were found." },
+  ]);
+
+  assert.deepEqual(contents, [
+    { role: "user", parts: [{ text: "Find restaurants in Hyderabad." }] },
+    {
+      role: "model",
+      parts: [
+        { text: "Searching restaurants.", thoughtSignature: "text-signature" },
+        {
+          functionCall: {
+            id: "call_1",
+            name: "search_restaurants",
+            args: { city: "Hyderabad" },
+          },
+          thoughtSignature: "signature-1",
+        },
+        {
+          functionCall: {
+            id: "call_2",
+            name: "view_cart",
+            args: {},
+          },
+          thoughtSignature: "signature-2",
+        },
+      ],
+    },
+    {
+      role: "user",
+      parts: [
+        {
+          functionResponse: {
+            id: "call_1",
+            name: "search_restaurants",
+            response: { restaurants: [] },
+          },
+        },
+        {
+          functionResponse: {
+            id: "call_2",
+            name: "view_cart",
+            response: { cart: null },
+          },
+        },
+      ],
+    },
+    { role: "model", parts: [{ text: "No restaurants were found." }] },
+  ]);
+});
+
+test("Gemini quota and access errors get actionable provider-specific messages", () => {
+  const rateLimitError = mapGeminiApiError(
+    new GeminiApiError({ status: 429, message: "quota" }),
+  );
+  assert.ok(rateLimitError instanceof AgentError);
+  assert.equal(rateLimitError.code, "LLM_RATE_LIMITED");
+
+  const accessError = mapGeminiApiError(
+    new GeminiApiError({ status: 403, message: "forbidden" }),
+  );
+  assert.ok(accessError instanceof AgentError);
+  assert.equal(accessError.code, "LLM_ACCESS_DENIED");
+
+  assert.equal(mapGeminiApiError(new Error("network failure")), undefined);
+});
+
+test("transient Gemini server failures retry once, while quota failures do not", async () => {
+  let attempts = 0;
+  const waits: number[] = [];
+  const result = await retryGeminiRequest(
+    async () => {
+      attempts += 1;
+      if (attempts === 1) throw new GeminiApiError({ status: 503, message: "busy" });
+      return "recovered";
+    },
+    async (milliseconds) => {
+      waits.push(milliseconds);
+    },
+  );
+  assert.equal(result, "recovered");
+  assert.equal(attempts, 2);
+  assert.deepEqual(waits, [1000]);
+
+  attempts = 0;
+  const quotaError = new GeminiApiError({ status: 429, message: "quota" });
+  await assert.rejects(
+    retryGeminiRequest(async () => {
+      attempts += 1;
+      throw quotaError;
+    }, async () => {}),
+    (error) => error === quotaError,
+  );
+  assert.equal(attempts, 1);
+});
+
+test("legacy tool history without Gemini signatures is replayed as plain context", () => {
+  const contents = toGeminiContents([
+    { role: "user", content: "Search for restaurants." },
+    {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        {
+          id: "legacy_call",
+          type: "function",
+          function: { name: "search_restaurants", arguments: '{"city":"Bengaluru"}' },
+        },
+      ],
+    },
+    {
+      role: "tool",
+      tool_call_id: "legacy_call",
+      content: '{"restaurants":[{"name":"Sample Kitchen"}]}',
+    },
+  ]);
+
+  assert.deepEqual(contents, [
+    { role: "user", parts: [{ text: "Search for restaurants." }] },
+    {
+      role: "model",
+      parts: [{ text: 'Previous tool call: search_restaurants with arguments {"city":"Bengaluru"}.' }],
+    },
+    {
+      role: "user",
+      parts: [{ text: 'Previous tool result from search_restaurants: {"restaurants":[{"name":"Sample Kitchen"}]}.' }],
+    },
+  ]);
+});
+
+test("restaurant searches cannot use a city the user did not explicitly mention", () => {
+  const citylessConversation = [
+    { role: "user", content: "show me veg options under 500 rs" },
+    { role: "assistant", content: "I can find options for you." },
+  ];
+  assert.equal(resolveExplicitSearchCity("Bengaluru", citylessConversation), undefined);
+  assert.equal(
+    resolveExplicitSearchCity("Bengaluru", [{ role: "user", content: "I'm in Hyderabad." }]),
+    "Hyderabad",
+  );
+  assert.equal(
+    resolveExplicitSearchCity(undefined, [{ role: "user", content: "I'm in Bangalore." }]),
+    "Bengaluru",
+  );
+});
