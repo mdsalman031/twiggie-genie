@@ -60,6 +60,7 @@ environments. Seeding is additive and is not a production reset operation.
 - `GEMINI_API_KEY`: Google AI Studio API key for `/api/chat`.
 - `GEMINI_MODEL`: Gemini model with function-calling support (defaults to
   `gemini-3.5-flash-lite`).
+- `MCP_BASE_URL`: public Streamable HTTP MCP URL override, ending in `/mcp`.
 - `PORT`: API listen port (defaults to `3000`).
 - `WEB_ORIGIN`: allowed browser origin (defaults to `http://localhost:5173`).
 - `TOKEN_TTL_SECONDS`: API token lifetime configuration.
@@ -89,7 +90,9 @@ integration; Vercel Postgres itself is no longer offered for new projects.
    provider's pooled connection string and `DIRECT_URL` to its direct
    connection string. Also set `GEMINI_API_KEY` and `WEB_ORIGIN` to the
    frontend's production origin from step 1. Do not set these secrets on the
-   frontend project.
+   frontend project. Set `MCP_BASE_URL` to the public API URL ending in
+   `/mcp` (for example, `https://twiggy-genie-api.vercel.app/mcp`), not to a
+   deployment-specific Vercel URL.
 4. Before deploying the API, put the provider's pooled connection string
    in `DATABASE_URL` and its direct connection string in `DIRECT_URL` in the
    ignored root `.env` file. Then run `npm run db:migrate:deploy` and
@@ -99,9 +102,10 @@ integration; Vercel Postgres itself is no longer offered for new projects.
    environment to the API's production URL (no trailing slash), then redeploy
    the frontend.
 
-The API uses Vercel's `VERCEL_URL` as its internal MCP URL in each deployment;
-set `MCP_BASE_URL` explicitly only if you need to override it. Set environment
-variables for Preview separately if you plan to use preview deployments.
+The API uses `VERCEL_PROJECT_PRODUCTION_URL` as its internal MCP host when
+available. Set `MCP_BASE_URL` to the public API URL ending in `/mcp` if system
+environment variables are unavailable; do not use a protected deployment-
+specific URL. Configure Preview separately if you use preview deployments.
 
 ## Main endpoints
 

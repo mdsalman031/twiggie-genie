@@ -8,9 +8,40 @@ import {
   normalizeToolCallArguments,
   parseHistory,
   resolveExplicitSearchCity,
+  resolveMcpBaseUrl,
   retryGeminiRequest,
   toGeminiContents,
 } from "../src/agent.js";
+
+test("MCP URL uses an explicit public override before deployment-specific URLs", () => {
+  assert.equal(
+    resolveMcpBaseUrl({
+      MCP_BASE_URL: "https://twiggy-genie-api.vercel.app/mcp",
+      VERCEL_URL: "protected-deployment.vercel.app",
+      VERCEL_ENV: "production",
+    }),
+    "https://twiggy-genie-api.vercel.app/mcp",
+  );
+});
+
+test("MCP URL prefers the stable production domain and rejects protected Vercel URLs", () => {
+  assert.equal(
+    resolveMcpBaseUrl({
+      VERCEL_PROJECT_PRODUCTION_URL: "twiggy-genie-api.vercel.app",
+      VERCEL_URL: "protected-deployment.vercel.app",
+      VERCEL_ENV: "production",
+    }),
+    "https://twiggy-genie-api.vercel.app/mcp",
+  );
+  assert.throws(
+    () => resolveMcpBaseUrl({ VERCEL_URL: "protected-deployment.vercel.app" }),
+    (error: unknown) => error instanceof AgentError && error.code === "MCP_URL_REQUIRED",
+  );
+});
+
+test("MCP URL uses localhost only outside Vercel", () => {
+  assert.equal(resolveMcpBaseUrl({ PORT: "3100" }), "http://127.0.0.1:3100/mcp");
+});
 
 test("malformed tool arguments are normalized before reuse in chat history", () => {
   assert.deepEqual(normalizeToolCallArguments('{"city":'), {

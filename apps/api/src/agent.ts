@@ -111,6 +111,29 @@ export class AgentError extends Error {
   }
 }
 
+export function resolveMcpBaseUrl(
+  env: Partial<Pick<
+    NodeJS.ProcessEnv,
+    "MCP_BASE_URL" | "VERCEL_PROJECT_PRODUCTION_URL" | "VERCEL_URL" | "VERCEL_ENV" | "PORT"
+  >> = process.env,
+): string {
+  const override = env.MCP_BASE_URL?.trim();
+  if (override) return override;
+
+  const productionDomain = env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (productionDomain) return `https://${productionDomain}/mcp`;
+
+  if (env.VERCEL_URL || env.VERCEL_ENV) {
+    throw new AgentError(
+      "MCP_URL_REQUIRED",
+      "Set MCP_BASE_URL to the public API URL ending in /mcp; deployment-specific Vercel URLs may require authentication.",
+      500,
+    );
+  }
+
+  return `http://127.0.0.1:${env.PORT ?? 3000}/mcp`;
+}
+
 export function resolveExplicitSearchCity(
   proposedCity: unknown,
   messages: readonly { role: string; content?: string | null }[],
@@ -222,10 +245,7 @@ export async function runAgentTurn(input: {
     return { sessionId: chatSession.id, text };
   }
 
-  const mcpUrl = process.env.MCP_BASE_URL ??
-    (process.env.VERCEL_URL
-      ? `https://${process.env.VERCEL_URL}/mcp`
-      : `http://127.0.0.1:${process.env.PORT ?? 3000}/mcp`);
+  const mcpUrl = resolveMcpBaseUrl();
   let endpoint: URL;
   try {
     endpoint = new URL(mcpUrl);
