@@ -1,4 +1,4 @@
-import { createApiApp } from "./app.js";
+import { createApiApp } from "./api-app.js";
 
 const app = createApiApp();
 const port = Number(process.env.PORT ?? 3000);
