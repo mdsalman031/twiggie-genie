@@ -204,6 +204,7 @@ function runSerializableTransaction<T>(
   return retrySerializableTransaction(
     () => prisma.$transaction(operation, {
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      timeout: 15_000,
     }),
     request
       ? (attempt) => request.log.warn(
