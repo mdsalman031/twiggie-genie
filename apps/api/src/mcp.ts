@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -17,45 +16,25 @@ export type McpDispatcher = (
   bearerToken: string,
 ) => Promise<McpDispatchResult>;
 
-export interface McpSession {
-  userId: string;
-  bearerToken: string;
-  touchedAt: number;
-  sessionId: string | undefined;
+export interface McpRequestServer {
   server: McpServer;
   transport: StreamableHTTPServerTransport;
 }
 
-export async function createMcpSession(
-  userId: string,
+export async function createMcpRequestServer(
   bearerToken: string,
   dispatch: McpDispatcher,
-  onInitialized: (sessionId: string, session: McpSession) => void,
-  onClosed: (sessionId: string) => void,
-): Promise<McpSession> {
-  const session: McpSession = {
-    userId,
-    bearerToken,
-    touchedAt: Date.now(),
-    sessionId: undefined,
-    server: new McpServer({ name: "twiggy-genie", version: "0.1.0" }),
-    transport: new StreamableHTTPServerTransport({
-      sessionIdGenerator: randomUUID,
-      onsessioninitialized: (sessionId) => {
-        session.sessionId = sessionId;
-        onInitialized(sessionId, session);
-      },
-      onsessionclosed: (sessionId) => {
-        onClosed(sessionId);
-      },
-    }),
-  };
+): Promise<McpRequestServer> {
+  const server = new McpServer({ name: "twiggy-genie", version: "0.1.0" });
+  const transport = new StreamableHTTPServerTransport({
+    enableJsonResponse: true,
+  });
 
   const invoke = async (
     method: McpHttpMethod,
     url: string,
     payload?: unknown,
-  ) => dispatch(method, url, payload, session.bearerToken);
+  ) => dispatch(method, url, payload, bearerToken);
 
   const tool = async (
     method: McpHttpMethod,
@@ -69,7 +48,7 @@ export async function createMcpSession(
       : { content, structuredContent: result.body, isError: true };
   };
 
-  session.server.registerTool(
+  server.registerTool(
     "search_restaurants",
     {
       title: "Search restaurants",
@@ -96,7 +75,7 @@ export async function createMcpSession(
     },
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "get_menu",
     {
       title: "Get restaurant menu",
@@ -123,7 +102,7 @@ export async function createMcpSession(
     },
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "add_to_cart",
     {
       title: "Add dish to cart",
@@ -140,7 +119,7 @@ export async function createMcpSession(
     async (args) => tool("POST", "/api/cart/items", args),
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "view_cart",
     {
       title: "View cart",
@@ -150,7 +129,7 @@ export async function createMcpSession(
     async () => tool("GET", "/api/cart"),
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "preview_order",
     {
       title: "Preview order",
@@ -164,7 +143,7 @@ export async function createMcpSession(
     async (args) => tool("POST", "/api/orders/preview", args),
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "place_order",
     {
       title: "Place confirmed order",
@@ -177,7 +156,7 @@ export async function createMcpSession(
     async (args) => tool("POST", "/api/orders/place", args),
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "track_order",
     {
       title: "Track order",
@@ -187,7 +166,7 @@ export async function createMcpSession(
     async ({ order_id }) => tool("GET", `/api/orders/${order_id}`),
   );
 
-  session.server.registerTool(
+  server.registerTool(
     "cancel_order",
     {
       title: "Cancel order",
@@ -197,6 +176,6 @@ export async function createMcpSession(
     async ({ order_id }) => tool("POST", `/api/orders/${order_id}/cancel`, {}),
   );
 
-  await session.server.connect(session.transport);
-  return session;
+  await server.connect(transport);
+  return { server, transport };
 }

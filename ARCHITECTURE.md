@@ -22,7 +22,9 @@ record counts, restaurant/dish relationships, and the six supported cities.
   restaurant consistency, budget acknowledgement, confirmation expiry, and
   single-use confirmation.
 - `/mcp` is an authenticated Streamable HTTP MCP server exposing eight
-  commerce tools. Tools reuse the REST handlers and shared domain rules.
+  commerce tools. Each request creates a fresh stateless MCP server so requests
+  work across serverless instances. Tools reuse the REST handlers and shared
+  domain rules.
 - `/api/chat` streams Gemini-backed assistant output and real MCP tool activity
   over SSE. A turn is limited to ten tool calls; placing an order requires an
   explicit confirmation in a later user turn, and over-budget orders require
@@ -37,8 +39,9 @@ record counts, restaurant/dish relationships, and the six supported cities.
 
 Requirements: Node.js 20.19+ and PostgreSQL.
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL` and a unique
-   `SESSION_SECRET`. Keep `.env` private; it is ignored by Git.
+1. Copy `.env.example` to `.env` and set `DATABASE_URL`, `DIRECT_URL`, and a
+   unique `SESSION_SECRET`. For local PostgreSQL, both database URLs can match.
+   Keep `.env` private; it is ignored by Git.
 2. Run `npm install`.
 3. Run `npm run db:generate` and `npm run db:migrate:dev`.
 4. Run `npm run seed`.
@@ -52,6 +55,8 @@ environments. Seeding is additive and is not a production reset operation.
 ## Configuration
 
 - `DATABASE_URL`: PostgreSQL connection string.
+- `DIRECT_URL`: direct PostgreSQL connection used by Prisma migrations; it may
+  match `DATABASE_URL` for local development.
 - `GEMINI_API_KEY`: Google AI Studio API key for `/api/chat`.
 - `GEMINI_MODEL`: Gemini model with function-calling support (defaults to
   `gemini-3.5-flash-lite`).
@@ -65,6 +70,38 @@ environments. Seeding is additive and is not a production reset operation.
 
 Never put API secrets in `VITE_*` variables; Vite variables are bundled into
 browser code.
+
+## Deploy the complete app on Vercel
+
+The frontend and Fastify API are separate Vercel projects connected to this
+same GitHub repository. PostgreSQL is provided by a Vercel Marketplace
+integration; Vercel Postgres itself is no longer offered for new projects.
+
+1. Import the repository as a Vercel project with the root directory `.`.
+   The root `vercel.json` builds the Vite frontend. Deploy it once and note its
+   production URL.
+2. Import the same repository again as a second Vercel project. Set its root
+   directory to `apps/api`, select the Fastify preset if Vercel does not detect
+   it automatically, and allow files outside the root directory so the shared
+   workspace package and root lockfile are available.
+3. Add a PostgreSQL database through the Vercel Marketplace (Neon is one
+   option) and connect it to the API project. Set `DATABASE_URL` to the
+   provider's pooled connection string and `DIRECT_URL` to its direct
+   connection string. Also set `GEMINI_API_KEY` and `WEB_ORIGIN` to the
+   frontend's production origin from step 1. Do not set these secrets on the
+   frontend project.
+4. Before deploying the API, put the provider's pooled connection string
+   in `DATABASE_URL` and its direct connection string in `DIRECT_URL` in the
+   ignored root `.env` file. Then run `npm run db:migrate:deploy` and
+   `npm run seed` from the repository root. Seeding is additive and safe to
+   rerun.
+5. Deploy the API. Set `VITE_API_URL` in the frontend project's Production
+   environment to the API's production URL (no trailing slash), then redeploy
+   the frontend.
+
+The API uses Vercel's `VERCEL_URL` as its internal MCP URL in each deployment;
+set `MCP_BASE_URL` explicitly only if you need to override it. Set environment
+variables for Preview separately if you plan to use preview deployments.
 
 ## Main endpoints
 
@@ -91,12 +128,9 @@ browser code.
   quotas vary by project and model; check Google AI Studio for current limits.
   Live Gemini responses have not been tested in this environment.
 - Group-ordering flows, preference-memory beyond the persisted profile, voice
-  output, deployment configuration, and an external MCP client/Inspector
-  check remain future work.
+  output, and a production deployment check remain future work.
 - GitHub Actions CI runs dependency installation, Prisma client generation,
   type-checking, tests, organizer-data verification, and the web production
   build.
-- MCP session state is held in process memory; multi-instance deployment needs
-  shared session storage or sticky routing.
 - Order lifecycle SSE has focused implementation but has not had a
   comprehensive timing/reconnect test.

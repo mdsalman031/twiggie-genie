@@ -222,7 +222,10 @@ export async function runAgentTurn(input: {
     return { sessionId: chatSession.id, text };
   }
 
-  const mcpUrl = process.env.MCP_BASE_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3000}/mcp`;
+  const mcpUrl = process.env.MCP_BASE_URL ??
+    (process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}/mcp`
+      : `http://127.0.0.1:${process.env.PORT ?? 3000}/mcp`);
   let endpoint: URL;
   try {
     endpoint = new URL(mcpUrl);

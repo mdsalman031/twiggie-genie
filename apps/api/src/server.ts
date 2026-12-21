@@ -37,10 +37,9 @@ import {
 } from "@twiggy-genie/core";
 import { z, ZodError } from "zod";
 import {
-  createMcpSession,
+  createMcpRequestServer,
   type McpDispatchResult,
   type McpHttpMethod,
-  type McpSession,
 } from "./mcp.js";
 import { AgentError, chatRequestSchema, runAgentTurn } from "./agent.js";
 
@@ -186,8 +185,6 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       },
     },
   });
-  const mcpSessions = new Map<string, McpSession>();
-
   app.register(cookie);
   app.register(cors, {
     origin: getAllowedWebOrigins(),
@@ -742,52 +739,28 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       const user = await requireUser(request, prisma);
       const token = presentedToken(request);
       if (!token) throw new ApiError(401, "UNAUTHORIZED", "A valid bearer token or session cookie is required.");
-      const now = Date.now();
-      for (const [id, session] of mcpSessions) {
-        if (now - session.touchedAt > 30 * 60 * 1000) {
-          mcpSessions.delete(id);
-          await session.server.close();
-        }
-      }
-
-      const sessionHeader = request.headers["mcp-session-id"];
-      const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
-      let session = sessionId ? mcpSessions.get(sessionId) : undefined;
-      if (sessionId && !session) {
-        throw new ApiError(404, "MCP_SESSION_NOT_FOUND", "MCP session was not found or has expired.");
-      }
-      if (session && session.userId !== user.id) {
-        throw new ApiError(403, "MCP_SESSION_FORBIDDEN", "This MCP session belongs to another user.");
-      }
-      if (!session) {
-        if (request.method !== "POST") {
-          throw new ApiError(400, "MCP_SESSION_REQUIRED", "Initialize an MCP session before sending GET or DELETE.");
-        }
-        session = await createMcpSession(
-          user.id,
-          token,
-          async (method: McpHttpMethod, url: string, payload: unknown, bearerToken: string): Promise<McpDispatchResult> => {
-            const injectionOptions = createMcpInjectionOptions(method, url, payload, bearerToken);
-            const result = await app.inject(injectionOptions);
-            const body: unknown = result.json();
-            if (body === null || typeof body !== "object" || Array.isArray(body)) {
-              return {
-                statusCode: result.statusCode,
-                body: { error: { code: "INVALID_API_RESPONSE", message: "Commerce API returned an invalid response." } },
-              };
-            }
-            return { statusCode: result.statusCode, body: body as Record<string, unknown> };
-          },
-          (id, created) => { mcpSessions.set(id, created); },
-          (id) => { mcpSessions.delete(id); },
-        );
-      }
-      session.bearerToken = token;
-      session.touchedAt = now;
+      const { server: mcpServer, transport } = await createMcpRequestServer(
+        token,
+        async (method: McpHttpMethod, url: string, payload: unknown, bearerToken: string): Promise<McpDispatchResult> => {
+          const injectionOptions = createMcpInjectionOptions(method, url, payload, bearerToken);
+          const result = await app.inject(injectionOptions);
+          const body: unknown = result.json();
+          if (body === null || typeof body !== "object" || Array.isArray(body)) {
+            return {
+              statusCode: result.statusCode,
+              body: { error: { code: "INVALID_API_RESPONSE", message: "Commerce API returned an invalid response." } },
+            };
+          }
+          return { statusCode: result.statusCode, body: body as Record<string, unknown> };
+        },
+      );
       preserveCorsHeadersForHijackedResponse(request, reply);
       reply.hijack();
-      await session.transport.handleRequest(request.raw, reply.raw, request.body);
-      if (!session.sessionId) await session.server.close();
+      try {
+        await transport.handleRequest(request.raw, reply.raw, request.body);
+      } finally {
+        await mcpServer.close();
+      }
       return reply;
     },
   });
