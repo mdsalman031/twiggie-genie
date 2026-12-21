@@ -37,7 +37,8 @@ record counts, restaurant/dish relationships, and the six supported cities.
 
 ## Local setup
 
-Requirements: Node.js 20.19+ and PostgreSQL.
+Requirements: Node.js 22.x and PostgreSQL. The API requires Node 22 because
+its Fastify request-injection dependency uses the ESM-only `cookie` 2 package.
 
 1. Copy `.env.example` to `.env` and set `DATABASE_URL`, `DIRECT_URL`, and a
    unique `SESSION_SECRET`. For local PostgreSQL, both database URLs can match.
@@ -84,7 +85,8 @@ integration; Vercel Postgres itself is no longer offered for new projects.
 2. Import the same repository again as a second Vercel project. Set its root
    directory to `apps/api`, select the Fastify preset if Vercel does not detect
    it automatically, and allow files outside the root directory so the shared
-   workspace package and root lockfile are available.
+   workspace package and root lockfile are available. The API's package
+   manifest pins the deployment runtime to Node 22.x.
 3. Add a PostgreSQL database through the Vercel Marketplace (Neon is one
    option) and connect it to the API project. Set `DATABASE_URL` to the
    provider's pooled connection string and `DIRECT_URL` to its direct
