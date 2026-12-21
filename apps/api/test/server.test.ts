@@ -1,7 +1,92 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PrismaClient } from "@prisma/client";
-import { createApiApp, createMcpFetchOptions } from "../src/api-app.js";
+import { Prisma, PrismaClient } from "@prisma/client";
+import Fastify from "fastify";
+import {
+  createApiApp,
+  createMcpFetchOptions,
+  retrySerializableTransaction,
+} from "../src/api-app.js";
+
+test("retries a serializable transaction conflict once before succeeding", async () => {
+  let attempts = 0;
+  const retries: number[] = [];
+  const result = await retrySerializableTransaction(async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Prisma.PrismaClientKnownRequestError("write conflict", {
+        code: "P2034",
+        clientVersion: "test",
+      });
+    }
+    return "committed";
+  }, (attempt) => retries.push(attempt));
+
+  assert.equal(result, "committed");
+  assert.equal(attempts, 2);
+  assert.deepEqual(retries, [1]);
+});
+
+test("does not retry non-transaction errors", async () => {
+  const failure = new Error("unexpected failure");
+  let attempts = 0;
+
+  await assert.rejects(
+    retrySerializableTransaction(async () => {
+      attempts += 1;
+      throw failure;
+    }),
+    failure,
+  );
+  assert.equal(attempts, 1);
+});
+
+test("stops after two serializable transaction retries", async () => {
+  let attempts = 0;
+  const conflict = new Prisma.PrismaClientKnownRequestError("write conflict", {
+    code: "P2034",
+    clientVersion: "test",
+  });
+
+  await assert.rejects(
+    retrySerializableTransaction(async () => {
+      attempts += 1;
+      throw conflict;
+    }),
+    conflict,
+  );
+  assert.equal(attempts, 3);
+});
+
+test("logs safe details for unexpected API errors without exposing database URLs", async () => {
+  const logLines: string[] = [];
+  const fastify = Fastify({
+    logger: {
+      stream: { write: (chunk: string) => logLines.push(chunk) },
+    },
+  });
+  const prisma = new PrismaClient();
+  const app = createApiApp({ prisma, fastify });
+  app.get("/test/unhandled-error", async () => {
+    const error = new Error("Unable to connect to postgres://user:password@db.example.test/app");
+    Object.assign(error, { code: "P1001" });
+    throw error;
+  });
+
+  try {
+    const response = await app.inject({ method: "GET", url: "/test/unhandled-error" });
+    assert.equal(response.statusCode, 500);
+    assert.equal(response.json().error.code, "INTERNAL_ERROR");
+    const logs = logLines.join("");
+    assert.match(logs, /Unhandled API request error/);
+    assert.match(logs, /P1001/);
+    assert.match(logs, /REDACTED_DATABASE_URL/);
+    assert.doesNotMatch(logs, /user:password@db\.example\.test/);
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+});
 
 test("health endpoint reports readiness without a database query", async () => {
   const prisma = new PrismaClient();

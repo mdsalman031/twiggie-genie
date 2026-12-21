@@ -166,6 +166,54 @@ export interface ApiOptions {
   fastify?: FastifyInstance;
 }
 
+export async function retrySerializableTransaction<T>(
+  run: () => Promise<T>,
+  onRetry?: (attempt: number) => void,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      if (
+        !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+        error.code !== "P2034" ||
+        attempt >= 2
+      ) {
+        throw error;
+      }
+      onRetry?.(attempt + 1);
+      await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+}
+
+function safeErrorLogMessage(error: unknown): string {
+  if (!(error instanceof Error)) return "Non-Error value thrown.";
+  return error.message
+    .replace(/(?:postgres(?:ql)?|mysql):\/\/[^\s"'<>]+/gi, "[REDACTED_DATABASE_URL]")
+    .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/((?:password|secret|token|api[_-]?key)\s*[=:]\s*)[^\s,;]+/gi, "$1[REDACTED]")
+    .slice(0, 512);
+}
+
+function runSerializableTransaction<T>(
+  prisma: PrismaClient,
+  request: FastifyRequest | undefined,
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return retrySerializableTransaction(
+    () => prisma.$transaction(operation, {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+    }),
+    request
+      ? (attempt) => request.log.warn(
+        { attempt, prismaCode: "P2034" },
+        "Retrying serializable transaction after write conflict",
+      )
+      : undefined,
+  );
+}
+
 interface AuthenticatedUser {
   id: string;
   tokenId: string;
@@ -225,10 +273,15 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
         },
       });
     }
-    request.log.error(
-      { errorType: error instanceof Error ? error.name : "UnknownError" },
-      "Unhandled API request error",
-    );
+    const errorCode =
+      error && typeof error === "object" && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined;
+    request.log.error({
+      errorType: error instanceof Error ? error.name : "UnknownError",
+      ...(errorCode ? { errorCode } : {}),
+      errorMessage: safeErrorLogMessage(error),
+    }, "Unhandled API request error");
     return reply.code(500).send({
       error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred.", details: {} },
     });
@@ -372,7 +425,7 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       throw new ApiError(409, "DISH_RESTRICTED", "This dish conflicts with the profile's dietary or allergen restrictions.");
     }
 
-    const updatedCart = await prisma.$transaction(async (tx) => {
+    const updatedCart = await runSerializableTransaction(prisma, request, async (tx) => {
       const base = await tx.cart.upsert({
         where: { userId: user.id },
         create: { userId: user.id },
@@ -440,14 +493,14 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       });
       await invalidateConfirmations(tx, user.id);
       return tx.cart.findUniqueOrThrow({ where: { id: cart.id }, include: cartInclude });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
     return { cart: serializeCart(updatedCart, preferences) };
   });
 
   app.delete("/api/cart/items/:dishId", async (request) => {
     const user = await requireUser(request, prisma);
     const params = z.object({ dishId: z.string().regex(/^D\d{4}$/) }).parse(request.params);
-    const updatedCart = await prisma.$transaction(async (tx) => {
+    const updatedCart = await runSerializableTransaction(prisma, request, async (tx) => {
       const cart = await tx.cart.findUnique({ where: { userId: user.id } });
       if (!cart) throw new ApiError(404, "CART_NOT_FOUND", "Cart was not found.");
       await tx.$queryRaw`SELECT "id" FROM "Cart" WHERE "id" = ${cart.id}::uuid FOR UPDATE`;
@@ -459,13 +512,13 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       });
       await invalidateConfirmations(tx, user.id);
       return tx.cart.findUniqueOrThrow({ where: { id: cart.id }, include: cartInclude });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
     return { cart: serializeCart(updatedCart, profilePreferences(user.profile)) };
   });
 
   app.delete("/api/cart", async (request) => {
     const user = await requireUser(request, prisma);
-    const updatedCart = await prisma.$transaction(async (tx) => {
+    const updatedCart = await runSerializableTransaction(prisma, request, async (tx) => {
       const cart = await tx.cart.upsert({
         where: { userId: user.id },
         create: { userId: user.id },
@@ -479,14 +532,14 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       });
       await invalidateConfirmations(tx, user.id);
       return tx.cart.findUniqueOrThrow({ where: { id: cleared.id }, include: cartInclude });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
     return { cart: serializeCart(updatedCart, profilePreferences(user.profile)) };
   });
 
   app.post("/api/orders/preview", async (request) => {
     const user = await requireUser(request, prisma);
     const input = previewOrderSchema.parse(request.body);
-    const confirmation = await prisma.$transaction(async (tx) => {
+    const confirmation = await runSerializableTransaction(prisma, request, async (tx) => {
       const cart = await lockCart(tx, user.id);
       if (cart.items.length === 0 || !cart.restaurantId || !cart.restaurant) {
         throw new ApiError(409, "CART_EMPTY", "Add at least one dish before previewing an order.");
@@ -532,7 +585,7 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
         address,
         overages,
       }));
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
     const preferences = profilePreferences(user.profile);
     const etaMinutes = cartEtaMinutes(
       confirmation.lines,
@@ -561,7 +614,7 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
   app.post("/api/orders/place", async (request, reply) => {
     const user = await requireUser(request, prisma);
     const input = placeOrderSchema.parse(request.body);
-    const order = await prisma.$transaction(async (tx) => {
+    const order = await runSerializableTransaction(prisma, request, async (tx) => {
       const cart = await lockCart(tx, user.id);
       await tx.$queryRaw`SELECT "id" FROM "Confirmation" WHERE "id" = ${input.confirmation_id}::uuid AND "userId" = ${user.id}::uuid FOR UPDATE`;
       const confirmation = await tx.confirmation.findFirst({
@@ -662,7 +715,7 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       });
       await invalidateConfirmations(tx, user.id);
       return created;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
     return reply.code(201).send(orderResponse(order));
   });
 
@@ -684,7 +737,7 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
 
   app.post<{ Params: { id: string } }>("/api/orders/:id/cancel", async (request) => {
     const user = await requireUser(request, prisma);
-    return prisma.$transaction(async (tx) => {
+    return runSerializableTransaction(prisma, request, async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${request.params.id}::uuid AND "userId" = ${user.id}::uuid FOR UPDATE`;
       const order = await tx.order.findFirst({ where: { id: request.params.id, userId: user.id } });
       if (!order) throw new ApiError(404, "ORDER_NOT_FOUND", "Order was not found.");
@@ -707,7 +760,7 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
         include: { restaurant: true, events: { orderBy: { createdAt: "asc" } } },
       });
       return orderResponse(withEvents);
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
   });
 
   app.get<{ Params: { id: string } }>("/api/orders/:id/stream", async (request, reply) => {
@@ -1223,7 +1276,7 @@ async function syncOrderLifecycle(
   userId: string,
   orderId: string,
 ): Promise<ReturnType<typeof orderResponse>> {
-  const order = await prisma.$transaction(async (tx) => {
+  const order = await runSerializableTransaction(prisma, undefined, async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId}::uuid AND "userId" = ${userId}::uuid FOR UPDATE`;
     const current = await tx.order.findFirst({ where: { id: orderId, userId } });
     if (!current) throw new ApiError(404, "ORDER_NOT_FOUND", "Order was not found.");
@@ -1232,7 +1285,7 @@ async function syncOrderLifecycle(
       where: { id: orderId },
       include: { restaurant: true, events: { orderBy: { createdAt: "asc" } } },
     });
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  });
   return orderResponse(order);
 }
 
