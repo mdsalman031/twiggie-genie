@@ -11,6 +11,7 @@ import {
   resolveMcpBaseUrl,
   retryGeminiRequest,
   toGeminiContents,
+  unparseableMcpResultPreview,
 } from "../src/agent.js";
 
 test("MCP URL uses an explicit public override before deployment-specific URLs", () => {
@@ -52,6 +53,24 @@ test("malformed tool arguments are normalized before reuse in chat history", () 
     arguments: '{"city":"Hyderabad"}',
     valid: true,
   });
+});
+
+test("MCP non-JSON diagnostics redact credentials and ignore valid structured results", () => {
+  const preview = unparseableMcpResultPreview({
+    isError: true,
+    content: [{
+      type: "text",
+      text: "Tool failed: Bearer supersecret postgres://user:password@db.example/neondb",
+    }],
+  });
+  assert.ok(preview);
+  assert.ok(preview.length <= 256);
+  assert.doesNotMatch(preview, /supersecret|postgres:\/\//);
+  assert.match(preview, /Bearer \[REDACTED\]/);
+  assert.equal(unparseableMcpResultPreview({
+    structuredContent: { restaurants: [] },
+    content: [{ type: "text", text: "{\"restaurants\":[]}" }],
+  }), undefined);
 });
 
 test("saved chat history normalizes malformed assistant tool arguments before replay", () => {

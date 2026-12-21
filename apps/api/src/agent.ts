@@ -160,6 +160,7 @@ export async function runAgentTurn(input: {
   bearerToken: string;
   request: ChatRequest;
   onEvent: ChatEventWriter;
+  onMcpResultError: (details: { toolName: string; responsePreview: string }) => void;
 }): Promise<{ sessionId: string; text: string }> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
@@ -344,6 +345,7 @@ export async function runAgentTurn(input: {
         | "tool-limit"
         | "diet-conflict"
         | "city-required"
+        | "mcp-result-unparseable"
         | null = null;
       for (const call of calls) {
         const parsed = invalidToolCallIds.has(call.id)
@@ -464,9 +466,16 @@ export async function runAgentTurn(input: {
             name: call.function.name,
             arguments: safeArgs,
           });
+          const responsePreview = unparseableMcpResultPreview(result);
+          if (responsePreview !== undefined) {
+            input.onMcpResultError({ toolName: call.function.name, responsePreview });
+          }
           const classified = classifyToolResult(result);
           toolResult = classified.body;
           toolFailed = classified.failed;
+          if (toolFailed && toolResultCode(toolResult) === "MCP_RESULT_UNPARSEABLE") {
+            stopReason = "mcp-result-unparseable";
+          }
           if (toolFailed && toolResultCode(toolResult) === "PROFILE_DIET_CONFLICT") {
             stopReason = "diet-conflict";
           }
@@ -526,6 +535,8 @@ export async function runAgentTurn(input: {
             ? /[\u0900-\u097f]/.test(request.message)
               ? "किस शहर में विकल्प खोजूँ?"
               : "Which city should I search in?"
+          : stopReason === "mcp-result-unparseable"
+            ? "I couldn't read the service response, so I stopped instead of repeating the same request. Please try again shortly."
           : stopReason === "repeated-mutation"
             ? "I couldn't complete that action, and I won't retry it again in this turn. Please try another item or ask me to retry later."
             : "I've reached the safe tool-call limit for this turn. Please narrow or rephrase your request.";
@@ -861,6 +872,25 @@ function classifyToolResult(result: unknown): { body: Record<string, unknown>; f
     (isRecord(result) && result.isError === true) ||
     (isRecord(body) && isRecord(body.error));
   return { body, failed };
+}
+
+export function unparseableMcpResultPreview(result: unknown): string | undefined {
+  if (!isRecord(result) || isRecord(result.structuredContent) || !Array.isArray(result.content)) {
+    return undefined;
+  }
+  const text = result.content.find((part) => isRecord(part) && part.type === "text" && typeof part.text === "string");
+  if (!isRecord(text) || typeof text.text !== "string") return undefined;
+  try {
+    if (isRecord(JSON.parse(text.text))) return undefined;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return text.text
+    .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:postgres(?:ql)?|mysql):\/\/[^\s"'<>]+/gi, "[REDACTED_DATABASE_URL]")
+    .replace(/\b(?:password|secret|api[_-]?key)\b\s*[:=]\s*["']?[^,\s"'<>]+/gi, "[REDACTED_CREDENTIAL]")
+    .replace(/[\r\n\t]+/g, " ")
+    .slice(0, 256);
 }
 
 export function normalizeToolCallArguments(value: string): {

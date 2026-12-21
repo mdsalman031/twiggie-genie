@@ -799,6 +799,8 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
         bearerToken: token,
         request: input,
         onEvent: emit,
+        onMcpResultError: (details) =>
+          request.log.error(details, "MCP tool returned non-JSON content"),
       });
       emit("done", { session_id: result.sessionId });
     } catch (error) {
