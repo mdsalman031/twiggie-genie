@@ -9,8 +9,6 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import { createHash, randomBytes } from "node:crypto";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   OrderStatus,
   Prisma,
@@ -1395,10 +1393,4 @@ function isProduction(): boolean {
 
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const app = createApiApp();
-  const port = Number(process.env.PORT ?? 3000);
-  await app.listen({ host: "0.0.0.0", port });
 }

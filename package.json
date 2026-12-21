@@ -15,7 +15,7 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "seed": "npm run typecheck && npm run verify:data && tsx scripts/seed.ts && npm run verify:data",
     "typecheck": "tsc --build && tsc --noEmit -p apps/web/tsconfig.json",
-    "start:api": "tsx apps/api/src/server.ts",
+    "start:api": "tsx apps/api/src/index.ts",
     "dev:web": "npm run dev --workspace @twiggy-genie/web",
     "build:web": "npm run build --workspace @twiggy-genie/web",
     "test": "npm run verify:data && node --import tsx --test packages/core/test/*.test.ts apps/api/test/*.test.ts"

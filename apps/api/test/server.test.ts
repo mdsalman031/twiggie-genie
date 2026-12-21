@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PrismaClient } from "@prisma/client";
-import { createApiApp, createMcpInjectionOptions } from "../src/server.js";
+import { createApiApp, createMcpInjectionOptions } from "../src/app.js";
 
 test("health endpoint reports readiness without a database query", async () => {
   const prisma = new PrismaClient();
