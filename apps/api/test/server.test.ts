@@ -5,8 +5,21 @@ import Fastify from "fastify";
 import {
   createApiApp,
   createMcpFetchOptions,
+  findBudgetOverages,
   retrySerializableTransaction,
 } from "../src/api-app.js";
+
+test("requires a strictly-greater-than ₹2,000 acknowledgement and reports each exact budget overage", () => {
+  assert.deepEqual(findBudgetOverages(2000, null, null), []);
+  assert.deepEqual(findBudgetOverages(2001, null, null), [
+    { source: "order_threshold", limit: 2000, over_by: 1 },
+  ]);
+  assert.deepEqual(findBudgetOverages(2500, 2200, 2300), [
+    { source: "order_threshold", limit: 2000, over_by: 500 },
+    { source: "request_budget", limit: 2200, over_by: 300 },
+    { source: "profile_budget", limit: 2300, over_by: 200 },
+  ]);
+});
 
 test("retries a serializable transaction conflict once before succeeding", async () => {
   let attempts = 0;

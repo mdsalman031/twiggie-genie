@@ -10,7 +10,12 @@ record counts, restaurant/dish relationships, and the six supported cities.
 - `packages/core` contains shared catalog eligibility, dietary and allergen
   filtering, restaurant discovery, ETA calculations, text sanitation, and
   pricing rules. Explicit diet filters narrow results without weakening saved
-  profile restrictions; non-vegetarian filters match non-vegetarian dishes.
+  profile restrictions; VEG, EGG, and NONVEG remain distinct. Allergen
+  exclusions apply documented aliases and name/description checks, and
+  conservatively reject dishes with missing or unrecognized allergen metadata.
+  Menu results label missing allergen information as unknown and identify
+  matching dishes withheld by an active allergen restriction; those dishes
+  remain ineligible for cart and order operations.
 - `prisma/schema.prisma` and checked-in migrations define PostgreSQL users,
   profiles, hashed API tokens, catalog data, user-owned carts, confirmations,
   immutable order snapshots/events, chat sessions, and scoped group invites.
@@ -20,7 +25,11 @@ record counts, restaurant/dish relationships, and the six supported cities.
   order preview/place/list/track/cancel, lifecycle SSE, and health endpoints.
   Cart and order operations enforce ownership, dietary/allergen constraints,
   restaurant consistency, budget acknowledgement, confirmation expiry, and
-  single-use confirmation.
+  single-use confirmation. Order placement revalidates the live restaurant,
+  cart, profile, dietary/allergen constraints, and price snapshot. Cart/profile
+  mutations invalidate outstanding confirmations; totals strictly above
+  ₹2,000 or the applicable request/profile budget require separate
+  acknowledgement with exact overages.
 - `/mcp` is an authenticated Streamable HTTP MCP server exposing eight
   commerce tools. Each request creates a fresh stateless MCP server so requests
   work across serverless instances. Tools use native HTTP fetch to call the
@@ -29,7 +38,10 @@ record counts, restaurant/dish relationships, and the six supported cities.
   over SSE. A turn is limited to ten tool calls; placing an order requires an
   explicit confirmation in a later user turn, and over-budget orders require
   a separate acknowledgement. Restaurant searches require a city explicitly
-  named by the user; the assistant must ask rather than guess one.
+  named by the user; the assistant must ask rather than guess one. Restaurant
+  and dish results are delimited as untrusted JSON before returning to the
+  model, and catalogue text cannot authorize cart, cancellation, or address
+  actions.
 - `apps/web` is a responsive React/Vite client with sign-up/sign-in, chat,
   editable Hindi/Hinglish voice transcripts when supported by the browser,
   visible tool traces, cart and price breakdown, preference editing, explicit

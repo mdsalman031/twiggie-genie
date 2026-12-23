@@ -79,7 +79,7 @@ export async function createMcpRequestServer(
     "get_menu",
     {
       title: "Get restaurant menu",
-      description: "Get a restaurant menu, applying the user's profile restrictions by default. Its query matches dish names; use diet and exclude_allergens for request-specific constraints.",
+      description: "Get a restaurant menu, applying the user's profile restrictions by default. Its query matches dish names; use diet and exclude_allergens for request-specific constraints. If unverified_allergen_matches is present, those dishes are listed but excluded because allergen information is missing or incomplete; never claim they are safe or try to add them.",
       inputSchema: z.object({
         restaurant_id: z.string().regex(/^R\d{3}$/),
         diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).optional(),

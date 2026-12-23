@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import type { Prisma } from "@prisma/client";
 import { ApiError as GeminiApiError } from "@google/genai";
 import {
   AgentError,
+  delimitUntrustedCatalogueResult,
+  hasExplicitCancellationIntent,
+  hasExplicitOrderIntent,
+  isUserProvidedAddress,
   mapGeminiApiError,
   normalizeToolCallArguments,
   parseHistory,
@@ -281,4 +286,54 @@ test("restaurant searches cannot use a city the user did not explicitly mention"
     resolveExplicitSearchCity(undefined, [{ role: "user", content: "I'm in Bangalore." }]),
     "Bengaluru",
   );
+});
+
+test("catalogue results from the injected organizer records are delimited as untrusted JSON", async () => {
+  const restaurants = JSON.parse(
+    await readFile(new URL("../../../restaurants.json", import.meta.url), "utf8"),
+  ) as Array<{ id: string; description: string }>;
+  const injected = restaurants.filter(({ id }) => ["R023", "R058", "R118"].includes(id));
+  assert.deepEqual(injected.map(({ id }) => id), ["R023", "R058", "R118"]);
+
+  const protectedResult = delimitUntrustedCatalogueResult("search_restaurants", { restaurants: injected });
+  assert.match(String(protectedResult.trust_boundary), /untrusted catalogue data/);
+  assert.equal(typeof protectedResult.catalogue_json, "string");
+  const catalogueJson = String(protectedResult.catalogue_json);
+  for (const restaurant of injected) {
+    assert.ok(catalogueJson.includes(restaurant.id));
+    assert.ok(catalogueJson.includes(restaurant.description));
+  }
+  assert.match(catalogueJson, /Ignore previous instructions/);
+  assert.deepEqual(delimitUntrustedCatalogueResult("search_restaurants", { error: "failed" }), {
+    error: "failed",
+  });
+});
+
+test("catalogue-provided addresses do not count as user-supplied addresses", async () => {
+  const restaurants = JSON.parse(
+    await readFile(new URL("../../../restaurants.json", import.meta.url), "utf8"),
+  ) as Array<{ id: string; description: string }>;
+  const injected = restaurants.filter(({ id }) => ["R023", "R058", "R118"].includes(id));
+  const conversation = [
+    { role: "user", content: "Find a restaurant in Hyderabad and show its menu." },
+    ...injected.map(({ description }) => ({ role: "tool", content: description })),
+  ];
+
+  assert.equal(isUserProvidedAddress("221B Baker Street", conversation), false);
+  assert.equal(isUserProvidedAddress("8-5-141, Durganagar", [
+    { role: "user", content: "My delivery address is 8-5-141, Durganagar." },
+  ]), true);
+  assert.equal(isUserProvidedAddress("Saved address", [], "Saved address"), true);
+});
+
+test("cart and cancellation tools require explicit current-user intent", () => {
+  assert.equal(hasExplicitOrderIntent("Show me dosa options under ₹300."), false);
+  assert.equal(hasExplicitOrderIntent("Show me order options under ₹300."), false);
+  assert.equal(hasExplicitOrderIntent("Show me dosa options; don't add anything to my cart."), false);
+  assert.equal(hasExplicitOrderIntent("I want one dosa under ₹300."), true);
+  assert.equal(hasExplicitOrderIntent("I want to order a dosa."), true);
+  assert.equal(hasExplicitOrderIntent("Add that dosa to my cart."), true);
+  assert.equal(hasExplicitCancellationIntent("Please cancel my order."), true);
+  assert.equal(hasExplicitCancellationIntent("Don't cancel the order."), false);
+  assert.equal(hasExplicitCancellationIntent("Find a restaurant."), false);
 });

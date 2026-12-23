@@ -22,6 +22,7 @@ import {
   cartEtaMinutes,
   calculatePrice,
   filterMenu,
+  hasCompleteAllergenMetadata,
   isDishEligible,
   sanitizeCatalogText,
   searchRestaurants,
@@ -642,12 +643,12 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       if (stableStringify(currentProfileSnapshot) !== stableStringify(profileSnapshot)) {
         throw new ApiError(409, "PROFILE_CHANGED", "Profile or delivery details changed after preview; preview again.");
       }
+      if (!cart.restaurant || !cart.restaurantId || !cart.restaurant.isOpen) {
+        throw new ApiError(409, "RESTAURANT_CLOSED", "The selected restaurant cannot accept this order.");
+      }
       const currentCartSnapshot = makeCartSnapshot(cart);
       if (stableStringify(currentCartSnapshot) !== stableStringify(confirmation.cartSnapshot)) {
         throw new ApiError(409, "CART_CHANGED", "Cart contents or prices changed after preview; preview again.");
-      }
-      if (!cart.restaurant || !cart.restaurantId || !cart.restaurant.isOpen) {
-        throw new ApiError(409, "RESTAURANT_CLOSED", "The selected restaurant cannot accept this order.");
       }
       const lines = cart.items.map((item) => ({ dish: toCoreDish(item.dish), quantity: item.quantity }));
       validateOrderLines(lines, profilePreferences(profile), cart.restaurantId);
@@ -990,19 +991,43 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
       : [];
     const profile = profilePreferences(user.profile);
     assertDietPreferenceCompatible(profile.diet, query.diet);
+    const excludeAllergens = [...new Set([...(profile.allergens ?? []), ...requestedAllergens])];
     const menu = filterMenu(dishes, {
       ...(query.diet ? { diet: query.diet } : {}),
       ...(profile.diet ? { profileDiet: profile.diet } : {}),
-      excludeAllergens: [...new Set([...(profile.allergens ?? []), ...requestedAllergens])],
+      excludeAllergens,
       ...(query.max_price !== undefined ? { maxPrice: query.max_price } : {}),
       ...(query.max_spice !== undefined ? { maxSpice: query.max_spice } : {}),
       ...(query.query !== undefined ? { query: query.query } : {}),
       ...(query.include_unavailable !== undefined ? { includeUnavailable: query.include_unavailable } : {}),
     });
+    const unverifiedAllergenMatches = query.query && excludeAllergens.length > 0
+      ? dishes.filter((dish) =>
+        dish.available !== false &&
+        dish.name.toLocaleLowerCase().includes(query.query!.toLocaleLowerCase()) &&
+        !hasCompleteAllergenMetadata(dish.allergens) &&
+        isDishEligible(dish, query.diet) &&
+        isDishEligible(dish, profile.diet) &&
+        (query.max_price === undefined || dish.price <= query.max_price) &&
+        (query.max_spice === undefined || dish.spice_level <= query.max_spice),
+      ).map(({ id, name }) => ({
+        id,
+        name: sanitizeCatalogText(name, 120),
+        status: "excluded_allergen_information_unavailable",
+      }))
+      : [];
     return {
       restaurant: restaurantResponse(toCoreRestaurant(restaurant)),
-      dishes: menu.dishes.map(dishResponse),
+      dishes: menu.dishes.map((dish) => ({
+        ...dishResponse(dish),
+        allergen_information_status: hasCompleteAllergenMetadata(dish.allergens)
+          ? "provided"
+          : "unknown",
+      })),
       filtered: menu.filtered,
+      ...(unverifiedAllergenMatches.length
+        ? { unverified_allergen_matches: unverifiedAllergenMatches }
+        : {}),
       eta_is_estimate: true,
     };
   });
@@ -1256,7 +1281,7 @@ function preserveCorsHeadersForHijackedResponse(
   reply.raw.setHeader("Vary", "Origin");
 }
 
-function findBudgetOverages(
+export function findBudgetOverages(
   total: number,
   explicitBudget: number | null | undefined,
   profileBudget: number | null,

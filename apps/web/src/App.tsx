@@ -91,8 +91,31 @@ interface ConfirmationAction {
   ack_over_budget?: boolean;
 }
 
+type CheckoutAddressMode = "saved" | "new";
+type PaymentMethod = "cash" | "upi" | "card";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isOrderView(value: unknown): value is OrderView {
+  return isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.status === "string" &&
+    typeof value.total === "number" &&
+    typeof value.address === "string" &&
+    Array.isArray(value.events);
+}
+
+function keepTerminalOrderStatus(current: OrderView | null, incoming: OrderView): OrderView {
+  if (
+    current?.id === incoming.id &&
+    (current.status === "CANCELLED" || current.status === "DELIVERED") &&
+    incoming.status !== current.status
+  ) {
+    return current;
+  }
+  return incoming;
 }
 
 function apiErrorMessage(value: unknown): string {
@@ -100,6 +123,10 @@ function apiErrorMessage(value: unknown): string {
     return value.error.message;
   }
   return "The request could not be completed.";
+}
+
+function isPaymentMethod(value: string): value is PaymentMethod {
+  return value === "cash" || value === "upi" || value === "card";
 }
 
 async function requestApi<T>(
@@ -138,6 +165,11 @@ function App() {
   const sendingRef = useRef(false);
   const [cart, setCart] = useState<CartView | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [checkoutAddressMode, setCheckoutAddressMode] = useState<CheckoutAddressMode>("new");
+  const [checkoutAddress, setCheckoutAddress] = useState("");
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState<PaymentMethod>("cash");
+  const [checkoutNotice, setCheckoutNotice] = useState("");
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [profileForm, setProfileForm] = useState({
     diet: "",
     allergens: "",
@@ -180,6 +212,7 @@ function App() {
       if (!active) return;
       setCart(cartResponse.cart);
       setProfile(profileResponse.profile);
+      setCheckoutAddressMode(profileResponse.profile.address ? "saved" : "new");
       setProfileForm({
         diet: profileResponse.profile.diet ?? "",
         allergens: profileResponse.profile.allergens.join(", "),
@@ -224,8 +257,8 @@ function App() {
             const dataLine = frame.split(/\r?\n/).find((line) => line.startsWith("data:"));
             if (dataLine) {
               const payload: unknown = JSON.parse(dataLine.slice(5).trim());
-              if (isRecord(payload) && typeof payload.status === "string") {
-                setActiveOrder(payload as unknown as OrderView);
+              if (isOrderView(payload)) {
+                setActiveOrder((current) => keepTerminalOrderStatus(current, payload));
               }
             }
             boundary = buffer.indexOf("\n\n");
@@ -270,6 +303,11 @@ function App() {
     setSessionId(null);
     setCart(null);
     setProfile(null);
+    setPendingConfirmation(null);
+    setCheckoutOpen(false);
+    setCheckoutAddressMode("new");
+    setCheckoutAddress("");
+    setCheckoutNotice("");
     setActiveOrder(null);
   }
 
@@ -331,6 +369,18 @@ function App() {
             if (eventName === "text-delta" && isRecord(payload) && typeof payload.text === "string") {
               updateAssistant(assistantId, (current) => ({ ...current, content: current.content + payload.text }));
             } else if (eventName === "tool-call" || eventName === "tool-result") {
+              if (
+                eventName === "tool-result" &&
+                isRecord(payload) &&
+                payload.name === "cancel_order" &&
+                payload.is_error === false &&
+                isOrderView(payload.result)
+              ) {
+                const cancelledOrder = payload.result;
+                setActiveOrder((current) =>
+                  keepTerminalOrderStatus(current, cancelledOrder),
+                );
+              }
               const name = isRecord(payload) && typeof payload.name === "string" ? payload.name : "tool";
               const trace: Trace = {
                 id: crypto.randomUUID(),
@@ -341,13 +391,26 @@ function App() {
               };
               updateAssistant(assistantId, (current) => ({ ...current, traces: [...current.traces, trace] }));
             } else if (eventName === "cart-update" && isRecord(payload) && isRecord(payload.cart)) {
-              setCart(payload.cart as unknown as CartView);
+              const updatedCart = payload.cart as unknown as CartView;
+              setCart(updatedCart);
+              if (updatedCart.items.length === 0) setCheckoutOpen(false);
+              setPendingConfirmation(null);
             } else if (eventName === "confirmation-required") {
               setPendingConfirmation(payload as unknown as Confirmation);
               setAckBudget(false);
             } else if (eventName === "order-created" && isRecord(payload)) {
               setActiveOrder(payload as unknown as OrderView);
+              setCart((currentCart) => currentCart
+                ? {
+                    ...currentCart,
+                    restaurant: null,
+                    items: [],
+                    pricing: null,
+                    eta_estimate_minutes: null,
+                  }
+                : currentCart);
               setPendingConfirmation(null);
+              setCheckoutOpen(false);
               setOrderNotice("");
             } else if (eventName === "done" && isRecord(payload) && typeof payload.session_id === "string") {
               setSessionId(payload.session_id);
@@ -384,6 +447,21 @@ function App() {
     void sendChat(submitted);
   }
 
+  function handleCheckoutPreview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const address = checkoutAddressMode === "saved"
+      ? profile?.address?.trim()
+      : checkoutAddress.trim();
+    if (!address) {
+      setCheckoutNotice("Choose a saved address or enter a delivery address.");
+      return;
+    }
+    setCheckoutNotice("");
+    void sendChat(
+      `Please preview my current cart for delivery to ${address}. Use ${checkoutPaymentMethod} as the payment method. Do not place the order yet.`,
+    );
+  }
+
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setProfileNotice("");
@@ -404,6 +482,8 @@ function App() {
         }),
       });
       setProfile(response.profile);
+      setCheckoutAddressMode(response.profile.address ? "saved" : "new");
+      setPendingConfirmation(null);
       setProfileNotice("Preferences saved. Any pending order confirmation was cleared.");
     } catch (error) {
       setProfileNotice(error instanceof Error ? error.message : "Could not save preferences.");
@@ -414,6 +494,7 @@ function App() {
     try {
       const response = await requestApi<{ cart: CartView }>("/api/cart", token, { method: "DELETE" });
       setCart(response.cart);
+      setCheckoutOpen(false);
       setPendingConfirmation(null);
     } catch (error) {
       setProfileNotice(error instanceof Error ? error.message : "Could not clear the cart.");
@@ -424,6 +505,7 @@ function App() {
     try {
       const response = await requestApi<{ cart: CartView }>(`/api/cart/items/${dishId}`, token, { method: "DELETE" });
       setCart(response.cart);
+      if (response.cart.items.length === 0) setCheckoutOpen(false);
       setPendingConfirmation(null);
     } catch (error) {
       setProfileNotice(error instanceof Error ? error.message : "Could not remove that dish.");
@@ -557,6 +639,100 @@ function App() {
             <div ref={messageEndRef} />
           </div>
 
+          {cart && cart.items.length > 0 && !pendingConfirmation && !checkoutOpen && (
+            <button
+              className="button button-primary checkout-open-button"
+              type="button"
+              onClick={() => {
+                setCheckoutNotice("");
+                setCheckoutOpen(true);
+              }}
+            >
+              Proceed to checkout
+            </button>
+          )}
+
+          {cart && cart.items.length > 0 && !pendingConfirmation && checkoutOpen && (
+            <form className="checkout-form" onSubmit={handleCheckoutPreview}>
+              <div className="checkout-heading">
+                <p className="eyebrow">READY TO CHECK OUT?</p>
+                <h2>Delivery details</h2>
+              </div>
+              <fieldset className="checkout-address-options">
+                <legend>Delivery address</legend>
+                <label className={`checkout-choice ${checkoutAddressMode === "saved" ? "is-selected" : ""} ${profile?.address ? "" : "is-disabled"}`}>
+                  <input
+                    type="radio"
+                    name="checkout-address-mode"
+                    value="saved"
+                    checked={checkoutAddressMode === "saved"}
+                    disabled={!profile?.address}
+                    onChange={() => setCheckoutAddressMode("saved")}
+                  />
+                  <span>
+                    <strong>Use saved preference address</strong>
+                    <small>{profile?.address || "No saved address yet"}</small>
+                  </span>
+                </label>
+                <label className={`checkout-choice ${checkoutAddressMode === "new" ? "is-selected" : ""}`}>
+                  <input
+                    type="radio"
+                    name="checkout-address-mode"
+                    value="new"
+                    checked={checkoutAddressMode === "new"}
+                    onChange={() => setCheckoutAddressMode("new")}
+                  />
+                  <span>
+                    <strong>Enter a new address</strong>
+                    <small>Use a different delivery location for this order.</small>
+                  </span>
+                </label>
+              </fieldset>
+              {checkoutAddressMode === "new" && (
+                <label className="checkout-field">
+                  New delivery address
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    required
+                    value={checkoutAddress}
+                    onChange={(event) => setCheckoutAddress(event.target.value)}
+                    placeholder="House/flat, street, area, city"
+                  />
+                </label>
+              )}
+              <label className="checkout-field">
+                Payment method
+                <select
+                  value={checkoutPaymentMethod}
+                  onChange={(event) => {
+                    if (isPaymentMethod(event.target.value)) {
+                      setCheckoutPaymentMethod(event.target.value);
+                    }
+                  }}
+                >
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="card">Card</option>
+                </select>
+              </label>
+              {checkoutNotice && <p className="inline-notice" role="status">{checkoutNotice}</p>}
+              <div className="checkout-actions">
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  onClick={() => setCheckoutOpen(false)}
+                  disabled={sending}
+                >
+                  Not now
+                </button>
+                <button className="button button-primary" type="submit" disabled={sending}>
+                  {sending ? "Preparing preview…" : "Preview order"}
+                </button>
+              </div>
+            </form>
+          )}
+
           {pendingConfirmation && (
             <section className="confirmation-card" aria-labelledby="confirm-title">
               <div className="confirmation-heading">
@@ -572,6 +748,7 @@ function App() {
                 <span>Tax <b>₹{pendingConfirmation.pricing.tax}</b></span>
                 <span className="total-line">Total <b>₹{pendingConfirmation.pricing.total}</b></span>
                 <span>Deliver to <b>{pendingConfirmation.delivery_address}</b></span>
+                <span>Payment method <b>{pendingConfirmation.payment_method.toUpperCase()}</b></span>
                 <span>ETA estimate <b>{pendingConfirmation.eta_estimate_minutes} min</b></span>
               </div>
               {pendingConfirmation.requires_budget_ack && (

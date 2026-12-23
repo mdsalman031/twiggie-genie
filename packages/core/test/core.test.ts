@@ -4,6 +4,7 @@ import {
   cartEtaMinutes,
   calculatePrice,
   filterMenu,
+  hasCompleteAllergenMetadata,
   isDishEligible,
   normalizeAllergen,
   searchRestaurants,
@@ -54,24 +55,33 @@ test("allergen checks include structured labels and available dish text, and fai
   assert.equal(isDishEligible(dish({ allergens: ["groundnut"] }), undefined, ["peanut"]), false);
   assert.equal(isDishEligible(dish({ name: "Paneer dosa" }), undefined, ["dairy"]), false);
   assert.equal(isDishEligible(dish({ allergens: null }), undefined, ["peanut"]), false);
-  assert.equal(isDishEligible(dish(), undefined, ["peanut"]), true);
+  assert.equal(isDishEligible(dish(), undefined, ["peanut"]), false);
+  assert.equal(isDishEligible(dish({ allergens: ["unverified-label"] }), undefined, ["peanut"]), false);
+  assert.equal(isDishEligible(dish(), undefined, []), true);
 });
 
 test("allergen aliases cover common ingredient names and normalize separators", () => {
   assert.equal(normalizeAllergen("  groundnuts  "), "peanut");
   assert.equal(normalizeAllergen("tree_nut"), "tree nuts");
   assert.equal(normalizeAllergen("   "), undefined);
-  assert.equal(isDishEligible(dish({ name: "Badam Halwa", allergens: [] }), undefined, ["tree nuts"]), false);
-  assert.equal(isDishEligible(dish({ name: "Til Ladoo", allergens: [] }), undefined, ["sesame"]), false);
-  assert.equal(isDishEligible(dish({ name: "Plain Idli", allergens: [] }), undefined, ["sesame"]), true);
+  assert.equal(isDishEligible(dish({ name: "Badam Halwa", allergens: ["dairy"] }), undefined, ["tree nuts"]), false);
+  assert.equal(isDishEligible(dish({ name: "Til Ladoo", allergens: ["dairy"] }), undefined, ["sesame"]), false);
+  assert.equal(isDishEligible(dish({ name: "Plain Idli", allergens: ["dairy"] }), undefined, ["sesame"]), true);
+});
+
+test("allergen metadata is complete only when it contains recognized labels", () => {
+  assert.equal(hasCompleteAllergenMetadata(["gluten"]), true);
+  assert.equal(hasCompleteAllergenMetadata([]), false);
+  assert.equal(hasCompleteAllergenMetadata(null), false);
+  assert.equal(hasCompleteAllergenMetadata(["unverified-label"]), false);
 });
 
 test("menu filtering reports unsafe dishes and does not include them", () => {
   const result = filterMenu(
     [
-      dish({ id: "D0001", allergens: [] }),
+      dish({ id: "D0001", allergens: ["soy"] }),
       dish({ id: "D0002", allergens: ["milk"] }),
-      dish({ id: "D0003", allergens: [] }),
+      dish({ id: "D0003", allergens: ["gluten"] }),
     ],
     { excludeAllergens: ["dairy"], maxPrice: 100 },
   );
@@ -113,7 +123,7 @@ test("restaurant query can find eligible matching dish names", () => {
   const results = searchRestaurants(
     [restaurant],
     [
-      dish({ id: "D0001", name: "Vegetable Samosa", allergens: [] }),
+      dish({ id: "D0001", name: "Vegetable Samosa", allergens: ["soy"] }),
       dish({ id: "D0002", name: "Peanut Samosa", allergens: ["peanut"] }),
     ],
     {

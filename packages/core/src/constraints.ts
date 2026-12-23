@@ -58,6 +58,14 @@ export function normalizeAllergen(value: string): string | undefined {
   )?.[0];
 }
 
+export function hasCompleteAllergenMetadata(value: unknown): value is string[] {
+  return Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((allergen) =>
+      typeof allergen === "string" && normalizeAllergen(allergen) !== undefined,
+    );
+}
+
 export function matchesAllergen(
   dish: Dish,
   requestedAllergen: string,
@@ -66,7 +74,7 @@ export function matchesAllergen(
   if (!category) return true;
 
   const structured = dish.allergens;
-  if (!Array.isArray(structured) || !structured.every((value) => typeof value === "string")) {
+  if (!hasCompleteAllergenMetadata(structured)) {
     return true;
   }
   if (structured.some((value: string) => normalizeAllergen(value) === category)) {
