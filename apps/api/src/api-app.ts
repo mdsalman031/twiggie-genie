@@ -350,6 +350,13 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
     config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
   }, async (request, reply) => {
     const input = evaluationSchema.parse(request.body);
+    if (!isEvaluationEnvironmentSafe()) {
+      throw new ApiError(
+        403,
+        "EVALUATION_DISABLED",
+        "Evaluation accounts are available only with a non-production local database.",
+      );
+    }
     const session = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
@@ -1295,6 +1302,29 @@ export function findBudgetOverages(
     overages.push({ source: "profile_budget", limit: profileBudget, over_by: total - profileBudget });
   }
   return overages;
+}
+
+export function isEvaluationEnvironmentSafe(
+  env: {
+    NODE_ENV?: string;
+    DATABASE_URL?: string;
+    DIRECT_URL?: string;
+    ALLOW_EVAL_TOKEN?: string;
+  } = process.env,
+): boolean {
+  if (env.ALLOW_EVAL_TOKEN === "true") return true;
+  if (env.NODE_ENV === "production" || !isLoopbackDatabaseUrl(env.DATABASE_URL)) return false;
+  return env.DIRECT_URL === undefined || isLoopbackDatabaseUrl(env.DIRECT_URL);
+}
+
+function isLoopbackDatabaseUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  try {
+    const hostname = new URL(value).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  } catch {
+    return false;
+  }
 }
 
 async function syncOrderLifecycle(

@@ -55,3 +55,23 @@ export function calculatePrice(lines: readonly CartLine[]): PriceBreakdown {
   }
   return { subtotal, deliveryFee, tax, total };
 }
+
+export function maxSubtotalForTotalBudget(maxTotal: number): number {
+  if (!Number.isFinite(maxTotal) || maxTotal < 0) {
+    throw new RangeError("maxTotal must be a finite non-negative number.");
+  }
+  const ceiling = Math.floor(maxTotal);
+  const feeFreeCandidate = Math.floor(ceiling / (1 + TAX_RATE));
+  if (feeFreeCandidate >= FREE_DELIVERY_THRESHOLD_RUPEES) {
+    for (let subtotal = feeFreeCandidate + 1; subtotal >= FREE_DELIVERY_THRESHOLD_RUPEES; subtotal -= 1) {
+      if (subtotal + Math.round(subtotal * TAX_RATE) <= ceiling) return subtotal;
+    }
+  }
+  const withDeliveryMax = Math.min(FREE_DELIVERY_THRESHOLD_RUPEES - 1, ceiling - DELIVERY_FEE_RUPEES);
+  for (let subtotal = withDeliveryMax; subtotal >= 0; subtotal -= 1) {
+    if (subtotal + DELIVERY_FEE_RUPEES + Math.round(subtotal * TAX_RATE) <= ceiling) {
+      return subtotal;
+    }
+  }
+  return -1;
+}

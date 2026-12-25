@@ -6,6 +6,7 @@ import { ApiError as GeminiApiError } from "@google/genai";
 import {
   AgentError,
   delimitUntrustedCatalogueResult,
+  extractExplicitBudgetCeiling,
   hasExplicitCancellationIntent,
   hasExplicitOrderIntent,
   isUserProvidedAddress,
@@ -278,8 +279,10 @@ test("restaurant searches cannot use a city the user did not explicitly mention"
     { role: "assistant", content: "I can find options for you." },
   ];
   assert.equal(resolveExplicitSearchCity("Bengaluru", citylessConversation), undefined);
+  assert.equal(resolveExplicitSearchCity(undefined, citylessConversation, "Pune"), "Pune");
+  assert.equal(resolveExplicitSearchCity("Bengaluru", citylessConversation, "Bangalore"), "Bengaluru");
   assert.equal(
-    resolveExplicitSearchCity("Bengaluru", [{ role: "user", content: "I'm in Hyderabad." }]),
+    resolveExplicitSearchCity("Bengaluru", [{ role: "user", content: "I'm in Hyderabad." }], "Pune"),
     "Hyderabad",
   );
   assert.equal(
@@ -332,8 +335,13 @@ test("cart and cancellation tools require explicit current-user intent", () => {
   assert.equal(hasExplicitOrderIntent("Show me dosa options; don't add anything to my cart."), false);
   assert.equal(hasExplicitOrderIntent("I want one dosa under ₹300."), true);
   assert.equal(hasExplicitOrderIntent("I want to order a dosa."), true);
+  assert.equal(hasExplicitOrderIntent("order something spicy under 300"), true);
   assert.equal(hasExplicitOrderIntent("Add that dosa to my cart."), true);
   assert.equal(hasExplicitCancellationIntent("Please cancel my order."), true);
   assert.equal(hasExplicitCancellationIntent("Don't cancel the order."), false);
   assert.equal(hasExplicitCancellationIntent("Find a restaurant."), false);
+  assert.equal(extractExplicitBudgetCeiling("order something spicy under 300"), 300);
+  assert.equal(extractExplicitBudgetCeiling("a dessert under ₹150"), 150);
+  assert.equal(extractExplicitBudgetCeiling("a vegetarian dinner below Rs. 350"), 350);
+  assert.equal(extractExplicitBudgetCeiling("order 10 paneer biryanis for the office"), undefined);
 });

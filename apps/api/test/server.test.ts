@@ -6,8 +6,29 @@ import {
   createApiApp,
   createMcpFetchOptions,
   findBudgetOverages,
+  isEvaluationEnvironmentSafe,
   retrySerializableTransaction,
 } from "../src/api-app.js";
+
+test("evaluation token creation is limited to non-production loopback databases unless opted in", () => {
+  assert.equal(isEvaluationEnvironmentSafe({
+    NODE_ENV: "development",
+    DATABASE_URL: "postgresql://user:pass@localhost:5432/twiggy",
+  }), true);
+  assert.equal(isEvaluationEnvironmentSafe({
+    NODE_ENV: "production",
+    DATABASE_URL: "postgresql://user:pass@localhost:5432/twiggy",
+  }), false);
+  assert.equal(isEvaluationEnvironmentSafe({
+    NODE_ENV: "development",
+    DATABASE_URL: "postgresql://user:pass@db.example.com:5432/twiggy",
+  }), false);
+  assert.equal(isEvaluationEnvironmentSafe({
+    NODE_ENV: "development",
+    DATABASE_URL: "postgresql://user:pass@db.example.com:5432/twiggy",
+    ALLOW_EVAL_TOKEN: "true",
+  }), true);
+});
 
 test("requires a strictly-greater-than ₹2,000 acknowledgement and reports each exact budget overage", () => {
   assert.deepEqual(findBudgetOverages(2000, null, null), []);

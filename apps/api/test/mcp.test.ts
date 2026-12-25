@@ -20,10 +20,31 @@ test("stateless MCP requests work when every HTTP request uses a fresh server", 
       const body = requestBody ? JSON.parse(requestBody) as unknown : undefined;
       const { server, transport } = await createMcpRequestServer(
         "test-token",
-        async (_method, _url, _payload, bearerToken) => ({
-          statusCode: bearerToken === "test-token" ? 200 : 401,
-          body: { cart: { id: "cart-1" } },
-        }),
+        async (_method, url, _payload, bearerToken) => {
+          if (bearerToken !== "test-token") {
+            return { statusCode: 401, body: { error: { code: "UNAUTHORIZED", message: "Bad token" } } };
+          }
+          if (url === "/api/orders/place") {
+            return {
+              statusCode: 409,
+              body: { error: { code: "CONFIRMATION_EXPIRED", message: "Confirmation expired." } },
+            };
+          }
+          return {
+            statusCode: 200,
+            body: {
+              cart: {
+                id: "cart-1",
+                version: 0,
+                restaurant: null,
+                items: [],
+                pricing: null,
+                eta_estimate_minutes: null,
+                eta_is_estimate: true,
+              },
+            },
+          };
+        },
       );
       try {
         await transport.handleRequest(request, response, body);
@@ -45,10 +66,47 @@ test("stateless MCP requests work when every HTTP request uses a fresh server", 
   try {
     await client.connect(transport);
     const tools = await client.listTools();
-    assert.ok(tools.tools.some(({ name }) => name === "view_cart"));
+    const expectedTools = [
+      "search_restaurants",
+      "get_menu",
+      "add_to_cart",
+      "view_cart",
+      "preview_order",
+      "place_order",
+      "track_order",
+      "cancel_order",
+    ];
+    for (const name of expectedTools) {
+      const tool = tools.tools.find((entry) => entry.name === name);
+      assert.ok(tool, `Expected MCP tool ${name} to be registered.`);
+      assert.ok(tool.inputSchema, `Expected ${name} to expose inputSchema.`);
+      assert.ok(tool.outputSchema, `Expected ${name} to expose outputSchema.`);
+    }
 
     const result = await client.callTool({ name: "view_cart", arguments: {} });
-    assert.deepEqual(result.structuredContent, { cart: { id: "cart-1" } });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(result.structuredContent, {
+      cart: {
+        id: "cart-1",
+        version: 0,
+        restaurant: null,
+        items: [],
+        pricing: null,
+        eta_estimate_minutes: null,
+        eta_is_estimate: true,
+      },
+    });
+
+    const failedOrder = await client.callTool({
+      name: "place_order",
+      arguments: { confirmation_id: "00000000-0000-4000-8000-000000000000" },
+    });
+    assert.equal(failedOrder.isError, true);
+    assert.equal(failedOrder.structuredContent, undefined);
+    const errorContent = failedOrder.content as Array<{ type: string; text: string }>;
+    assert.deepEqual(JSON.parse(errorContent[0]!.text), {
+      error: { code: "CONFIRMATION_EXPIRED", message: "Confirmation expired." },
+    });
   } finally {
     await client.close();
     await new Promise<void>((resolve, reject) => {

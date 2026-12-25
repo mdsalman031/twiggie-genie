@@ -1,6 +1,7 @@
 # Twiggy Genie architecture and implementation status
 
-The organizer-provided dataset files and root `README.md` are immutable. Their
+The organizer-provided dataset files are immutable and the original organizer
+`README.md` is preserved verbatim at `data/organizer-README.md`. Their
 baseline SHA-256 digests are recorded in `data/generated/organizer-sha256.json`.
 Run `npm run verify:data` to check byte integrity, stable ID ranges, source
 record counts, restaurant/dish relationships, and the six supported cities.
@@ -31,17 +32,20 @@ record counts, restaurant/dish relationships, and the six supported cities.
   ₹2,000 or the applicable request/profile budget require separate
   acknowledgement with exact overages.
 - `/mcp` is an authenticated Streamable HTTP MCP server exposing eight
-  commerce tools. Each request creates a fresh stateless MCP server so requests
-  work across serverless instances. Tools use native HTTP fetch to call the
-  authenticated REST handlers and shared domain rules.
+  commerce tools with typed Zod input and output schemas. Each request creates
+  a fresh stateless MCP server so requests work across serverless instances.
+  Tools use native HTTP fetch to call the authenticated REST handlers and
+  shared domain rules.
 - `/api/chat` streams Gemini-backed assistant output and real MCP tool activity
   over SSE. A turn is limited to ten tool calls; placing an order requires an
   explicit confirmation in a later user turn, and over-budget orders require
-  a separate acknowledgement. Restaurant searches require a city explicitly
-  named by the user; the assistant must ask rather than guess one. Restaurant
-  and dish results are delimited as untrusted JSON before returning to the
-  model, and catalogue text cannot authorize cart, cancellation, or address
-  actions.
+  a separate acknowledgement. Explicit budget ceilings in chat account for
+  delivery and tax via `maxSubtotalForTotalBudget` and `REQUEST_BUDGET_EXCEEDED`.
+  Restaurant searches use a city explicitly named by the user or fall back to
+  the saved `profile.city`; the assistant must ask rather than guess when
+  neither is present. Restaurant and dish results are delimited as untrusted
+  JSON before returning to the model, and catalogue text cannot authorize cart,
+  cancellation, or address actions.
 - `apps/web` is a responsive React/Vite client with sign-up/sign-in, chat,
   editable Hindi/Hinglish voice transcripts when supported by the browser,
   visible tool traces, cart and price breakdown, preference editing, explicit
@@ -81,6 +85,11 @@ environments. Seeding is additive and is not a production reset operation.
 - `SESSION_SECRET`: retained in setup configuration, but the current API uses
   opaque hashed tokens and an HttpOnly session cookie rather than signing
   sessions with this value.
+- `EVAL_API_URL`: optional loopback API URL for live evaluation; defaults to
+  `http://127.0.0.1:3000`.
+- `EVAL_INPUT_USD_PER_MILLION` and `EVAL_OUTPUT_USD_PER_MILLION`: explicit
+  rates required by live evaluation. Set these from the provider's current
+  pricing for the configured model; the evaluator does not guess rates.
 
 Never put API secrets in `VITE_*` variables; Vite variables are bundled into
 browser code.
@@ -134,21 +143,55 @@ specific URL. Configure Preview separately if you use preview deployments.
 - `POST /api/orders/preview`, `POST /api/orders/place`, `GET /api/orders`,
   `GET /api/orders/:id`, `GET /api/orders/:id/stream`,
   `POST /api/orders/:id/cancel`
-- `POST /api/eval/token` for isolated evaluation accounts
+- `POST /api/eval/token` for isolated evaluation accounts (enabled by default
+  for non-production loopback databases, or via `ALLOW_EVAL_TOKEN=true`)
 - `POST /api/chat` for the SSE agent and `/mcp` for Streamable HTTP MCP
+
+## Organizer-intent evaluation
+
+`npm run eval:mock` first verifies organizer file checksums and then loads and
+executes all 40 original intents against the deterministic shared catalog,
+diet/allergen, and menu-price filtering logic. It does not call Gemini, create
+users, or touch the database. Its task-success rate is intentionally zero
+unless a complete user-facing task was actually executed; language-model-only
+checks are reported as not evaluated. Mock price checks cover menu-item price
+filtering and are not represented as full order-total checks.
+
+Live mode is separate and requires a loopback API, current explicit token
+rates, and an affirmative flag. Start the API against a disposable local
+PostgreSQL database, set the cost variables in the evaluation shell, and run:
+
+```powershell
+$env:EVAL_INPUT_USD_PER_MILLION = "your-current-input-rate"
+$env:EVAL_OUTPUT_USD_PER_MILLION = "your-current-output-rate"
+npm run eval:live -- --confirm-live
+```
+
+Use `--limit 1` for an initial smoke run. Live evaluation creates one temporary
+evaluation account, resets its profile and cart for each intent, executes each
+original prompt once in a fresh conversation, then revokes its API token. The
+`POST /api/eval/token` route refuses production environments and non-loopback
+database URLs. Account/chat records remain in that disposable local database;
+the evaluator does not delete database data.
+
+Both modes write machine-readable JSON and a Markdown summary under
+`reports/evaluation/`, using distinct `mock-latest` and `live-latest` names.
+Reports include source hash, expected and actual outcomes, per-check status,
+failure reasons, category results, strict task success, constraint violations,
+average model tool calls, latency, and cost methodology. Provider token usage
+is used when available; the API labels missing provider usage estimates as
+estimated at four characters per token. Monetary cost is only calculated when
+explicit rates are supplied. Live checks are based on observable API/SSE
+evidence and should be reviewed alongside the recorded traces.
 
 ## Remaining work and limitations
 
-- The organizer's 40-intent evaluation runner and measured evaluation results
-  have not been completed. Existing tests are focused unit/API checks and are
-  not organizer-intent evaluation results.
-- Gemini API access requires a configured `GEMINI_API_KEY`. Active free-tier
-  quotas vary by project and model; check Google AI Studio for current limits.
-  Live Gemini responses have not been tested in this environment.
+- Live M6 evaluation ran across all 40 organizer intents (see `README.md` and
+  `reports/evaluation/live-latest.md`).
 - Group-ordering flows, preference-memory beyond the persisted profile, voice
-  output, and a production deployment check remain future work.
-- GitHub Actions CI runs dependency installation, Prisma client generation,
-  type-checking, tests, organizer-data verification, and the web production
-  build.
+  output (TTS), and time/weather suggestions remain future work (bonus/G2).
+- GitHub Actions CI runs on Node 22 with dependency installation, Prisma client
+  generation, type-checking, tests, organizer-data verification, and the web
+  production build.
 - Order lifecycle SSE has focused implementation but has not had a
   comprehensive timing/reconnect test.

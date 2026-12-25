@@ -6,6 +6,7 @@ import {
   filterMenu,
   hasCompleteAllergenMetadata,
   isDishEligible,
+  maxSubtotalForTotalBudget,
   normalizeAllergen,
   searchRestaurants,
   sanitizeCatalogText,
@@ -191,6 +192,19 @@ test("pricing charges delivery below threshold, waives it at threshold, and reje
   });
   assert.equal(calculatePrice([{ dish: dish({ price: 500 }), quantity: 1 }]).deliveryFee, 0);
   assert.throws(() => calculatePrice([{ dish: dish(), quantity: 21 }]), RangeError);
+});
+
+test("maxSubtotalForTotalBudget accounts for delivery fee and rounded tax", () => {
+  assert.equal(maxSubtotalForTotalBudget(150), 114);
+  assert.equal(calculatePrice([{ dish: dish({ price: 114 }), quantity: 1 }]).total, 150);
+  assert.equal(calculatePrice([{ dish: dish({ price: 115 }), quantity: 1 }]).total > 150, true);
+  assert.equal(maxSubtotalForTotalBudget(300), 257);
+  assert.equal(calculatePrice([{ dish: dish({ price: 257 }), quantity: 1 }]).total, 300);
+  assert.equal(calculatePrice([{ dish: dish({ price: 258 }), quantity: 1 }]).total > 300, true);
+  assert.equal(maxSubtotalForTotalBudget(350), 305);
+  assert.equal(calculatePrice([{ dish: dish({ price: 305 }), quantity: 1 }]).total, 350);
+  assert.equal(calculatePrice([{ dish: dish({ price: 306 }), quantity: 1 }]).total > 350, true);
+  assert.equal(maxSubtotalForTotalBudget(20), -1);
 });
 
 test("pricing rejects excessive lines, non-integer prices, and unsafe totals", () => {

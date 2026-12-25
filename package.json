@@ -12,6 +12,8 @@
   ],
   "scripts": {
     "verify:data": "node scripts/verify-organizer-data.mjs",
+    "eval:mock": "npm run verify:data && tsx scripts/evaluate.ts --mode mock",
+    "eval:live": "npm run verify:data && tsx scripts/evaluate.ts --mode live",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate:dev": "prisma migrate dev",
@@ -21,7 +23,7 @@
     "start:api": "tsx apps/api/src/index.ts",
     "dev:web": "npm run dev --workspace @twiggy-genie/web",
     "build:web": "npm run build --workspace @twiggy-genie/web",
-    "test": "npm run verify:data && node --import tsx --test packages/core/test/*.test.ts apps/api/test/*.test.ts"
+    "test": "npm run verify:data && node --import tsx --test packages/core/test/*.test.ts apps/api/test/*.test.ts scripts/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",

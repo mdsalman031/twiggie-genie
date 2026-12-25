@@ -13,6 +13,6 @@
     "rootDir": ".",
     "outDir": ".build"
   },
-  "include": ["seed.ts"],
+  "include": ["seed.ts", "evaluation.ts", "evaluate.ts", "evaluation.test.ts"],
   "references": [{ "path": "../packages/core" }]
 }

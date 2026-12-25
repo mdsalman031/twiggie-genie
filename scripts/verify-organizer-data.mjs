@@ -6,19 +6,19 @@ const root = resolve(import.meta.dirname, "..");
 const manifestPath = resolve(root, "data/generated/organizer-sha256.json");
 const expectedHashes = JSON.parse(await readFile(manifestPath, "utf8"));
 const expectedFiles = [
-  "restaurants.csv",
-  "restaurants.json",
-  "dishes.csv",
-  "dishes.json",
-  "intents.json",
-  "README.md",
+  ["restaurants.csv", "restaurants.csv"],
+  ["restaurants.json", "restaurants.json"],
+  ["dishes.csv", "dishes.csv"],
+  ["dishes.json", "dishes.json"],
+  ["intents.json", "intents.json"],
+  ["README.md", "data/organizer-README.md"],
 ];
 
-for (const filename of expectedFiles) {
-  const contents = await readFile(resolve(root, filename));
+for (const [manifestKey, relativePath] of expectedFiles) {
+  const contents = await readFile(resolve(root, relativePath));
   const actualHash = createHash("sha256").update(contents).digest("hex").toUpperCase();
-  if (actualHash !== expectedHashes[filename]) {
-    throw new Error(`Organizer file integrity check failed: ${filename}`);
+  if (actualHash !== expectedHashes[manifestKey]) {
+    throw new Error(`Organizer file integrity check failed: ${relativePath}`);
   }
 }
 
