@@ -1,0 +1,6 @@
+data/organizer-README.md -text
+restaurants.csv -text
+dishes.csv -text
+restaurants.json -text
+dishes.json -text
+intents.json -text
