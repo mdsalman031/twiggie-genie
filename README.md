@@ -191,4 +191,27 @@ npm test
 npm run build:web
 ```
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for deployment setup and the full endpoint list.
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the architecture diagram, data model, trade-offs, deployment setup, and full endpoint list.
+
+## Feature Status
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| **M1 — Auth & profile** | Done | Argon2id signup/login, SHA-256 hashed tokens, per-user isolation |
+| **M2 — Commerce API** | Done | Filters, haversine ETA, closed-restaurant blocking, simulated lifecycle |
+| **M3 — Remote MCP (`/mcp`)** | Done | Stateless Streamable HTTP, 8 Zod-typed tools, DB-backed `confirmation_id` |
+| **M4 — Genie agent** | Done | Multi-turn Gemini agent, clarifying questions, preview-first confirmation |
+| **M5 — Guardrails in code** | Done | Diet/allergen fail-closed, ₹2,000+ & request budgets, `catalogue_json` boundary |
+| **M6 — Evals** | Done | Mock & live runners across all 40 intents (90.0% raw strict success) |
+| **G1 — Streaming & tool trace** | Done | SSE responses with expandable tool traces |
+| **G2 — Preference memory** | Done | `GET /api/profile/memory` + chat context + UI shortcuts |
+| **G3 — Live order tracking** | Done | `GET /api/orders/:id/stream` SSE + 5-step progress bar |
+| **Bonus — Voice (in & out)** | Done | `hi-IN` speech-to-text + Web Speech TTS (`Auto-speak` / `Listen`) |
+| **Bonus — Hinglish** | Done | Language-mirroring responses + `hi-IN` voice input |
+| **Bonus — Group orders** | Done | Expiring, revocable `/?group=<token>` links with host restriction checks |
+| **Bonus — Time & weather picks** | Done | `GET /api/suggestions` (IST meal slots + Open-Meteo fallback) |
+
+## AI Usage Log
+
+- **Runtime LLM:** Google Gemini (`gemini-3.5-flash-lite` via `@google/genai`) powers the `/api/chat` agent and calls the 8 MCP tools.
+- **Development assistance:** Used AI coding assistants during implementation for boilerplate scaffolding, test cases, and debugging, while reviewing and validating all logic with TypeScript type-checking, unit tests (`58/58`), and the 40-intent evaluation harness.

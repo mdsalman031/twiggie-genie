@@ -2,6 +2,46 @@
 
 The organizer dataset files are kept unchanged, with the original `README.md` preserved at `data/organizer-README.md` and baseline SHA-256 digests recorded in `data/generated/organizer-sha256.json`. Run `npm run verify:data` to verify checksums, ID ranges, record counts, relationships, and the six supported cities.
 
+## Architecture Diagram
+
+```mermaid
+flowchart LR
+  Web["React/Vite Web App\n(apps/web)"] -->|"SSE /api/chat & REST"| API["Fastify Commerce API\n(apps/api)"]
+  Client["MCP Client\n(Inspector / Cursor / Claude)"] -->|"Streamable HTTP /mcp\nBearer token"| MCP["Stateless MCP Server\n(apps/api/src/mcp.ts)"]
+  API --> Agent["Gemini Agent\n(apps/api/src/agent.ts)"]
+  Agent -->|"Streamable HTTP /mcp"| MCP
+  MCP -->|"Authenticated HTTP fetch"| API
+  API --> Core["Shared Domain Rules\n(packages/core)"]
+  API --> DB[("PostgreSQL\n(Prisma)")]
+  API -->|"Optional 2.5s timeout"| Weather["Open-Meteo API"]
+  Agent --> Gemini["Gemini API\n(@google/genai)"]
+```
+
+## Data Model
+
+Defined in `prisma/schema.prisma` with checked-in migrations:
+
+| Model | Purpose | Key Relations / Constraints |
+| --- | --- | --- |
+| `User` | Authenticated or evaluation account | Has one `Profile`, `Cart`; many `ApiToken`, `Order`, `Confirmation`, `ChatSession`, `GroupInvite`. |
+| `Profile` | Saved `diet`, `allergens`, `city`, coordinates, `budget`, `address` | `userId` unique. Updates invalidate outstanding confirmations. |
+| `ApiToken` | Opaque bearer/cookie sessions | Stores SHA-256 `tokenHash`, `expiresAt`, `revokedAt`, `isEvaluation`. |
+| `Restaurant` | 120 catalog restaurants across 6 cities | `isOpen`, coordinates, rating, cuisine, `rawData`. |
+| `Dish` | 3,000 catalog dishes (25 per restaurant) | `vegType`, `jainFriendly`, `spiceLevel`, `allergens`, `price`, `prepMinutes`, `available`. |
+| `Cart` / `CartItem` | Single-restaurant user-owned cart | `Cart.userId` unique; `@@unique([cartId, dishId])`; versioned for conflict checks. |
+| `Confirmation` | Server-side preview snapshot for `place_order` | Bound to `userId`, `cartSnapshot`, `profileSnapshot`, `total`, `overBudget`, 10-min `expiresAt`, single-use `usedAt`. |
+| `Order` / `OrderEvent` | Immutable order snapshot & lifecycle log | `confirmationId` unique; status advances `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED`). |
+| `ChatSession` | Multi-turn conversation state & pending confirmation metadata | Scoped to `userId`; trimmed to last 80 messages. |
+| `GroupInvite` | Shareable read/add-only invite for a host's cart | Stores SHA-256 `tokenHash`, 4-hour `expiresAt`, `revokedAt`; host rules still apply. |
+
+## Key Trade-offs
+
+- **Stateless MCP over HTTP fetch:** Creating a fresh MCP server per request works cleanly on serverless Vercel functions without sticky sessions, at the cost of a small per-request setup overhead and an extra local/public HTTP hop.
+- **Serializable transactions for checkout:** `preview_order` and `place_order` run with `Serializable` isolation + row locks (`FOR UPDATE`) and retry on `P2034` conflicts. That eliminates race conditions (double-use confirmations, stale prices) while slightly increasing latency on remote PostgreSQL.
+- **Fail-closed allergen checks:** Missing or unrecognized allergen metadata is conservatively rejected rather than assumed safe. This can filter out valid dishes when metadata is incomplete, but prevents allergen violations.
+- **Time-derived order lifecycle:** Status transitions (`0s / 10s / 30s / 60s / 120s`) are computed on read/stream inside transactions instead of relying on background cron workers, making deployment simpler on serverless infrastructure.
+- **Best-effort weather lookup:** Open-Meteo is queried with a 2.5s timeout and no API key, falling back cleanly to IST time-of-day picks if unavailable.
+
 ## Codebase Overview
 
 - **`packages/core`** — Shared domain rules: dietary and allergen eligibility, restaurant search, ETA calculation (`prep_minutes` + `5 + ceil((haversineKm / 25) * 60)`), text sanitization, and pricing (`₹30` delivery below `₹500`, `5%` rounded tax, `maxSubtotalForTotalBudget`). Explicit diet filters narrow results without weakening saved profile restrictions. Allergen checks cover documented aliases plus name/description matching and fail closed when metadata is missing or unrecognized.
