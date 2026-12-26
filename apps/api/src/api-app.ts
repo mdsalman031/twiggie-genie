@@ -41,6 +41,12 @@ import {
   type McpHttpMethod,
 } from "./mcp.js";
 import { AgentError, chatRequestSchema, resolveMcpBaseUrl, runAgentTurn } from "./agent.js";
+import {
+  buildContextualSuggestions,
+  buildPreferenceMemory,
+  fetchCityWeather,
+  getTimeOfDayContext,
+} from "./features.js";
 
 const SESSION_COOKIE = "twiggy_session";
 const dietSchema = z.enum(["veg", "jain", "eggetarian", "nonveg"]);
@@ -115,6 +121,19 @@ const previewOrderSchema = z.object({
 const placeOrderSchema = z.object({
   confirmation_id: z.string().uuid(),
   ack_over_budget: z.boolean().optional().default(false),
+}).strict();
+
+const groupItemSchema = z.object({
+  restaurant_id: z.string().regex(/^R\d{3}$/),
+  dish_id: z.string().regex(/^D\d{4}$/),
+  quantity: z.number().int().min(1).max(20),
+  participant_name: z.string().trim().min(1).max(60),
+  notes: z.string().trim().max(160).optional(),
+}).strict();
+
+const suggestionsQuerySchema = z.object({
+  city: z.string().trim().min(1).max(64).optional(),
+  limit: integerQuery.optional(),
 }).strict();
 
 const ORDER_STEPS: ReadonlyArray<{ status: OrderStatus; afterSeconds: number }> = [
@@ -382,6 +401,276 @@ export function createApiApp(options: ApiOptions = {}): FastifyInstance {
   app.get("/api/profile", async (request) => {
     const user = await requireUser(request, prisma);
     return { profile: user.profile };
+  });
+
+  app.get("/api/profile/memory", async (request) => {
+    const user = await requireUser(request, prisma);
+    const orders = await prisma.order.findMany({
+      where: { userId: user.id },
+      orderBy: { placedAt: "desc" },
+      take: 30,
+      include: { restaurant: { select: { name: true, cuisine: true, city: true } } },
+    });
+    const memory = buildPreferenceMemory(
+      orders.map((order) => ({
+        id: order.id,
+        restaurantId: order.restaurantId,
+        restaurantName: order.restaurant.name,
+        cuisine: order.restaurant.cuisine,
+        city: order.restaurant.city,
+        status: order.status,
+        placedAt: order.placedAt,
+        snapshot: order.snapshot,
+      })),
+    );
+    return { memory };
+  });
+
+  app.get("/api/suggestions", async (request) => {
+    const user = await requireUser(request, prisma);
+    const query = suggestionsQuerySchema.parse(request.query);
+    const preferences = profilePreferences(user.profile);
+    const city = query.city ?? preferences.city;
+    const [dbRestaurants, dbDishes, weather] = await Promise.all([
+      prisma.restaurant.findMany({ where: { isOpen: true } }),
+      prisma.dish.findMany({ where: { available: true } }),
+      fetchCityWeather(city, preferences.coordinates),
+    ]);
+    const timeContext = getTimeOfDayContext();
+    const suggestions = buildContextualSuggestions({
+      restaurants: dbRestaurants.map(toCoreRestaurant),
+      dishes: dbDishes.map(toCoreDish),
+      preferences,
+      ...(city ? { city } : {}),
+      budget: user.profile?.budget ?? null,
+      timeContext,
+      weather,
+      ...(query.limit !== undefined ? { limit: query.limit } : {}),
+    });
+    return {
+      meal_slot: timeContext.slot,
+      time_label: timeContext.label,
+      headline: timeContext.headline,
+      weather,
+      city: city ?? null,
+      suggestions,
+    };
+  });
+
+  app.post("/api/group/invites", async (request, reply) => {
+    const user = await requireUser(request, prisma);
+    const token = randomBytes(24).toString("base64url");
+    const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000);
+    const invite = await prisma.$transaction(async (tx) => {
+      const cart = await tx.cart.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id },
+        update: {},
+        select: { id: true },
+      });
+      return tx.groupInvite.create({
+        data: {
+          cartId: cart.id,
+          ownerUserId: user.id,
+          tokenHash: hashToken(token),
+          canViewMenu: true,
+          canViewCart: true,
+          canAddItems: true,
+          expiresAt,
+        },
+        select: { id: true, expiresAt: true },
+      });
+    });
+    return reply.code(201).send({
+      invite_id: invite.id,
+      token,
+      expires_at: invite.expiresAt.toISOString(),
+      share_path: `/?group=${encodeURIComponent(token)}`,
+    });
+  });
+
+  app.get("/api/group/invites", async (request) => {
+    const user = await requireUser(request, prisma);
+    const invites = await prisma.groupInvite.findMany({
+      where: {
+        ownerUserId: user.id,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        expiresAt: true,
+        createdAt: true,
+        canViewMenu: true,
+        canViewCart: true,
+        canAddItems: true,
+      },
+    });
+    return {
+      invites: invites.map((invite) => ({
+        id: invite.id,
+        expires_at: invite.expiresAt.toISOString(),
+        created_at: invite.createdAt.toISOString(),
+      })),
+    };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/group/invites/:id", async (request, reply) => {
+    const user = await requireUser(request, prisma);
+    const params = z.object({ id: z.string().uuid() }).parse(request.params);
+    const updated = await prisma.groupInvite.updateMany({
+      where: { id: params.id, ownerUserId: user.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (updated.count === 0) {
+      throw new ApiError(404, "GROUP_INVITE_NOT_FOUND", "Group invite was not found.");
+    }
+    return reply.code(204).send();
+  });
+
+  app.get<{ Params: { token: string } }>("/api/group/:token", async (request) => {
+    const rawToken = request.params.token.trim();
+    if (!rawToken || rawToken.length < 16) {
+      throw new ApiError(404, "GROUP_INVITE_INVALID", "This group invite link is invalid or expired.");
+    }
+    const invite = await prisma.groupInvite.findUnique({
+      where: { tokenHash: hashToken(rawToken) },
+      include: {
+        owner: { select: { profile: true } },
+        cart: { include: cartInclude },
+      },
+    });
+    if (!invite || invite.revokedAt || invite.expiresAt <= new Date()) {
+      throw new ApiError(404, "GROUP_INVITE_INVALID", "This group invite link is invalid or expired.");
+    }
+    const ownerPreferences = profilePreferences(invite.owner.profile);
+    const cartRestaurantId = invite.cart.restaurantId;
+    let menu: Array<ReturnType<typeof dishResponse> & { allergen_information_status: "provided" | "unknown" }> = [];
+    let openRestaurants: ReturnType<typeof restaurantResponse>[] = [];
+
+    if (cartRestaurantId) {
+      const dishes = (await prisma.dish.findMany({ where: { restaurantId: cartRestaurantId } })).map(toCoreDish);
+      menu = filterMenu(dishes, {
+        ...(ownerPreferences.diet ? { diet: ownerPreferences.diet } : {}),
+        excludeAllergens: ownerPreferences.allergens ?? [],
+      }).dishes.map((dish) => ({
+        ...dishResponse(dish),
+        allergen_information_status: hasCompleteAllergenMetadata(dish.allergens)
+          ? "provided"
+          : "unknown",
+      }));
+    } else {
+      const restaurants = await prisma.restaurant.findMany({
+        where: {
+          isOpen: true,
+          ...(ownerPreferences.city ? { city: ownerPreferences.city } : {}),
+        },
+        orderBy: { rating: "desc" },
+        take: 12,
+      });
+      openRestaurants = restaurants.map((r) => restaurantResponse(toCoreRestaurant(r)));
+    }
+
+    return {
+      invite_id: invite.id,
+      expires_at: invite.expiresAt.toISOString(),
+      can_add_items: invite.canAddItems,
+      host_restrictions: {
+        diet: ownerPreferences.diet ?? null,
+        allergen_count: ownerPreferences.allergens?.length ?? 0,
+        city: ownerPreferences.city ?? null,
+      },
+      cart: serializeCart(invite.cart, ownerPreferences),
+      menu,
+      open_restaurants: openRestaurants,
+    };
+  });
+
+  app.post<{ Params: { token: string } }>("/api/group/:token/items", async (request) => {
+    const rawToken = request.params.token.trim();
+    if (!rawToken || rawToken.length < 16) {
+      throw new ApiError(404, "GROUP_INVITE_INVALID", "This group invite link is invalid or expired.");
+    }
+    const input = groupItemSchema.parse(request.body);
+    const invite = await prisma.groupInvite.findUnique({
+      where: { tokenHash: hashToken(rawToken) },
+      include: { owner: { select: { profile: true } } },
+    });
+    if (!invite || invite.revokedAt || invite.expiresAt <= new Date()) {
+      throw new ApiError(404, "GROUP_INVITE_INVALID", "This group invite link is invalid or expired.");
+    }
+    if (!invite.canAddItems) {
+      throw new ApiError(403, "GROUP_ADD_DISABLED", "This invite does not allow adding items.");
+    }
+    const dish = await prisma.dish.findUnique({ where: { id: input.dish_id } });
+    if (!dish || dish.restaurantId !== input.restaurant_id) {
+      throw new ApiError(404, "DISH_NOT_FOUND", "Dish was not found in the selected restaurant.");
+    }
+    const restaurant = await prisma.restaurant.findUnique({ where: { id: input.restaurant_id } });
+    if (!restaurant) throw new ApiError(404, "RESTAURANT_NOT_FOUND", "Restaurant was not found.");
+    if (!restaurant.isOpen) {
+      throw new ApiError(409, "RESTAURANT_CLOSED", "This restaurant is closed and cannot accept orders.");
+    }
+    const ownerPreferences = profilePreferences(invite.owner.profile);
+    if (!isDishEligibleForProfile(toCoreDish(dish), ownerPreferences)) {
+      throw new ApiError(
+        409,
+        "DISH_RESTRICTED",
+        "This dish conflicts with the host's dietary or allergen restrictions.",
+      );
+    }
+    const safeName = sanitizeCatalogText(input.participant_name, 60);
+    const safeNotes = input.notes ? sanitizeCatalogText(input.notes, 160) : "";
+    const noteText = safeNotes ? `Added by ${safeName}: ${safeNotes}` : `Added by ${safeName}`;
+
+    const updatedCart = await runSerializableTransaction(prisma, request, async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Cart" WHERE "id" = ${invite.cartId}::uuid FOR UPDATE`;
+      const cart = await tx.cart.findUniqueOrThrow({
+        where: { id: invite.cartId },
+        include: cartInclude,
+      });
+      if (
+        cart.restaurantId !== null &&
+        cart.restaurantId !== input.restaurant_id &&
+        cart.items.length > 0
+      ) {
+        throw new ApiError(
+          409,
+          "CART_RESTAURANT_MISMATCH",
+          "The group cart already has items from another restaurant.",
+        );
+      }
+      const existing = cart.items.find((item) => item.dishId === dish.id);
+      const nextQuantity = (existing?.quantity ?? 0) + input.quantity;
+      if (nextQuantity > 20) {
+        throw new ApiError(400, "INVALID_QUANTITY", "Cart quantity cannot exceed 20.");
+      }
+      if (!existing && cart.items.length >= 30) {
+        throw new ApiError(409, "CART_ITEM_LIMIT", "A cart may contain at most 30 distinct dishes.");
+      }
+      await tx.cartItem.upsert({
+        where: { cartId_dishId: { cartId: cart.id, dishId: dish.id } },
+        create: {
+          cartId: cart.id,
+          dishId: dish.id,
+          quantity: nextQuantity,
+          notes: noteText,
+        },
+        update: {
+          quantity: nextQuantity,
+          notes: existing?.notes ? `${existing.notes} | ${noteText}`.slice(0, 250) : noteText,
+        },
+      });
+      await tx.cart.update({
+        where: { id: cart.id },
+        data: { restaurantId: input.restaurant_id, version: { increment: 1 } },
+      });
+      await invalidateConfirmations(tx, invite.ownerUserId);
+      return tx.cart.findUniqueOrThrow({ where: { id: cart.id }, include: cartInclude });
+    });
+
+    return { cart: serializeCart(updatedCart, ownerPreferences) };
   });
 
   app.patch("/api/profile", async (request) => {

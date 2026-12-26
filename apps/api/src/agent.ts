@@ -11,6 +11,11 @@ import {
   maxSubtotalForTotalBudget,
   normalizeCityName,
 } from "@twiggy-genie/core";
+import {
+  buildPreferenceMemory,
+  formatPreferenceMemoryNote,
+  getTimeOfDayContext,
+} from "./features.js";
 import { z } from "zod";
 
 const confirmationSchema = z.object({
@@ -264,7 +269,7 @@ export async function runAgentTurn(input: {
   }
 
   const { prisma, userId, bearerToken, request, onEvent } = input;
-  const [session, userProfile] = await Promise.all([
+  const [session, userProfile, recentOrders] = await Promise.all([
     request.session_id
       ? prisma.chatSession.findFirst({ where: { id: request.session_id, userId } })
       : Promise.resolve(null),
@@ -272,9 +277,27 @@ export async function runAgentTurn(input: {
       where: { userId },
       select: { city: true, diet: true, allergens: true, budget: true, address: true },
     }),
+    prisma.order.findMany({
+      where: { userId },
+      orderBy: { placedAt: "desc" },
+      take: 20,
+      include: { restaurant: { select: { name: true, cuisine: true, city: true } } },
+    }),
   ]);
   const savedProfileCity = userProfile?.city ?? null;
-  const profileContextNote = buildProfileContextNote(userProfile);
+  const preferenceMemory = buildPreferenceMemory(
+    recentOrders.map((order) => ({
+      id: order.id,
+      restaurantId: order.restaurantId,
+      restaurantName: order.restaurant.name,
+      cuisine: order.restaurant.cuisine,
+      city: order.restaurant.city,
+      status: order.status,
+      placedAt: order.placedAt,
+      snapshot: order.snapshot,
+    })),
+  );
+  const profileContextNote = buildProfileContextNote(userProfile, preferenceMemory);
   if (request.session_id && !session) {
     throw new AgentError("CHAT_SESSION_NOT_FOUND", "Chat session was not found for this user.", 404);
   }
@@ -766,25 +789,33 @@ export async function runAgentTurn(input: {
   }
 }
 
-function buildProfileContextNote(profile: {
-  city: string | null;
-  diet: string | null;
-  allergens: Prisma.JsonValue;
-  budget: number | null;
-  address: string | null;
-} | null): string {
-  if (!profile) return "";
+function buildProfileContextNote(
+  profile: {
+    city: string | null;
+    diet: string | null;
+    allergens: Prisma.JsonValue;
+    budget: number | null;
+    address: string | null;
+  } | null,
+  memory?: ReturnType<typeof buildPreferenceMemory>,
+): string {
   const lines: string[] = [];
-  if (profile.city) lines.push(`- Saved city: ${profile.city}`);
-  if (profile.diet) lines.push(`- Saved diet: ${profile.diet}`);
-  if (Array.isArray(profile.allergens) && profile.allergens.length > 0) {
+  if (profile?.city) lines.push(`- Saved city: ${profile.city}`);
+  if (profile?.diet) lines.push(`- Saved diet: ${profile.diet}`);
+  if (Array.isArray(profile?.allergens) && profile.allergens.length > 0) {
     const safeAllergens = profile.allergens.filter((a): a is string => typeof a === "string");
     if (safeAllergens.length > 0) lines.push(`- Saved allergens to exclude: ${safeAllergens.join(", ")}`);
   }
-  if (profile.budget !== null) lines.push(`- Saved budget: ₹${profile.budget}`);
-  lines.push(`- Saved delivery address on file: ${profile.address ? "yes" : "no"}`);
+  if (profile && profile.budget !== null) lines.push(`- Saved budget: ₹${profile.budget}`);
+  if (profile) lines.push(`- Saved delivery address on file: ${profile.address ? "yes" : "no"}`);
+  const timeContext = getTimeOfDayContext();
+  lines.push(`- Current time of day (IST): ${timeContext.label} (good cuisines: ${timeContext.preferredCuisines.join(", ")})`);
+  if (memory) {
+    const memoryNote = formatPreferenceMemoryNote(memory);
+    if (memoryNote) lines.push(memoryNote);
+  }
   return lines.length
-    ? `\n\nSaved user preferences (facts only; still enforced by backend):\n${lines.join("\n")}`
+    ? `\n\nSaved user preferences & context (facts only; still enforced by backend):\n${lines.join("\n")}`
     : "";
 }
 
